@@ -36,6 +36,16 @@ jobs:
           npm ci
           npm run build
 
+      # Dependency security gate — runs on PRs and pushes, before any deploy.
+      # BLOCKS on HIGH+ advisories in PRODUCTION-runtime deps (--omit=dev). Known
+      # tracked exceptions, fixable only via majors, are surfaced non-blocking:
+      #   API dev-tooling: eslint (brace-expansion/minimatch), drizzle-kit/esbuild.
+      - name: Audit API deps
+        run: |
+          cd apps/api
+          npm audit --omit=dev --audit-level=high
+          npm audit --audit-level=high || echo "::warning::API dev-tooling advisories present (eslint 10 / drizzle-kit follow-up)"
+
       - name: Build Dashboard
         env:
           VITE_API_URL: https://management-wordpress.com
@@ -43,6 +53,16 @@ jobs:
           cd apps/dashboard
           npm ci
           npm run build
+
+      # Production-runtime HIGH+ gate for the dashboard. Known tracked exceptions
+      # (non-blocking): react-router 6.x moderate open-redirect (GHSA-jjmj-jmhj-qwj2,
+      # no safe 6.x fix — needs a react-router v7 migration); dev-only vite/esbuild
+      # and eslint advisories.
+      - name: Audit Dashboard deps
+        run: |
+          cd apps/dashboard
+          npm audit --omit=dev --audit-level=high
+          npm audit --audit-level=high || echo "::warning::Dashboard dev-tooling advisories present (vite 8 / eslint 10 follow-up)"
 
       - name: Setup SSH
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
