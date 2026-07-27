@@ -218,10 +218,22 @@ class Saas_Connector_Orders {
 		$params = is_array( $params ) ? $params : array();
 
 		$idempotency_key = (string) $request->get_header( Saas_Connector_Idempotency::HEADER_KEY );
-		$amount          = isset( $params['amount'] ) ? (float) wc_format_decimal( (string) $params['amount'] ) : 0.0;
-		$reason          = isset( $params['reason'] ) ? sanitize_textarea_field( (string) $params['reason'] ) : '';
-		$refund_payment  = ! empty( $params['refundPayment'] );
-		$restock_items   = ! empty( $params['restockItems'] );
+
+		// Refunds move money: an idempotency key is REQUIRED so that concurrent
+		// retries of the same command can be de-duplicated (P0.1). Reject a
+		// refund without one rather than silently running an unprotected path.
+		if ( '' === $idempotency_key ) {
+			return new WP_Error(
+				'missing_idempotency_key',
+				'A refund request must carry an idempotency key.',
+				array( 'status' => 400 )
+			);
+		}
+
+		$amount         = isset( $params['amount'] ) ? (float) wc_format_decimal( (string) $params['amount'] ) : 0.0;
+		$reason         = isset( $params['reason'] ) ? sanitize_textarea_field( (string) $params['reason'] ) : '';
+		$refund_payment = ! empty( $params['refundPayment'] );
+		$restock_items  = ! empty( $params['restockItems'] );
 
 		// Currency guard (plan3 §2.2): the SaaS states the currency explicitly.
 		$currency = isset( $params['currency'] ) ? strtoupper( sanitize_text_field( (string) $params['currency'] ) ) : '';
@@ -233,73 +245,148 @@ class Saas_Connector_Orders {
 			);
 		}
 
-		// Replay: a refund carrying this idempotency key already exists.
-		$existing = $this->find_refund_by_key( $order, $idempotency_key );
-		if ( $existing instanceof WC_Order_Refund ) {
-			$completed = $this->maybe_complete_gateway_refund( $order, $existing, $refund_payment, $reason );
-			if ( is_wp_error( $completed ) ) {
-				return $completed;
+		// Atomic ownership claim (P0.1). The first request for this idempotency
+		// key wins a durable claim row; a concurrent duplicate either replays a
+		// completed result or is told to back off (503). This is what stops two
+		// racing retries from each creating a refund and moving money twice.
+		// Owner token scopes claim completion/release to THIS request; it must
+		// NEVER be empty (an empty token would let any request complete or
+		// release another's claim). Prefer the SaaS command id; otherwise mint a
+		// cryptographically-random local token, and fail clearly as a last resort.
+		$owner = class_exists( 'Saas_Connector_Echo' ) ? (string) Saas_Connector_Echo::current_command_id() : '';
+		if ( '' === $owner ) {
+			$owner = function_exists( 'wp_generate_uuid4' ) ? wp_generate_uuid4() : bin2hex( random_bytes( 16 ) );
+		}
+		if ( '' === $owner ) {
+			return new WP_Error(
+				'refund_owner_unavailable',
+				'Could not establish a refund owner token.',
+				array( 'status' => 500 )
+			);
+		}
+		$claim = Saas_Connector_Idempotency::claim_refund( $idempotency_key, $owner );
+		if ( isset( $claim['state'] ) && 'completed' === $claim['state'] ) {
+			return new WP_REST_Response( $claim['response'], (int) $claim['status'] );
+		}
+		if ( ! isset( $claim['state'] ) || 'owned' !== $claim['state'] ) {
+			// 'in_progress' — another request owns the claim (or the row is
+			// unreadable). Never create a refund or move money on this path.
+			return new WP_Error(
+				'refund_in_progress',
+				'A refund for this idempotency key is already being processed.',
+				array( 'status' => 503 )
+			);
+		}
+
+		// We own the claim. Track progress so a failure can decide whether the
+		// claim may be safely released (only BEFORE any refund record / money
+		// movement); once either happens the claim is left in place so a blind
+		// retry can never double-refund.
+		$refund_created      = false;
+		$side_effect_started = false;
+
+		try {
+			// Belt-and-braces replay: if a prior owner created the WooCommerce
+			// refund but its claim row was later GC'd, resume via the refund meta.
+			$existing = $this->find_refund_by_key( $order, $idempotency_key );
+			if ( $existing instanceof WC_Order_Refund ) {
+				$refund_created = true;
+				$completed      = $this->maybe_complete_gateway_refund( $order, $existing, $refund_payment, $reason );
+				if ( is_wp_error( $completed ) ) {
+					return $completed;
+				}
+				$response = $this->refund_response( $order, $existing, true );
+				Saas_Connector_Idempotency::complete_refund( $idempotency_key, $owner, $response->get_status(), $response->get_data() );
+				return $response;
 			}
-			return $this->refund_response( $order, $existing, true );
-		}
 
-		// Server-side amount validation — never trust the SaaS number alone.
-		$remaining = (float) $order->get_total() - (float) $order->get_total_refunded();
-		if ( $amount <= 0 || $amount > $remaining + 0.005 ) {
-			return new WP_Error(
-				'invalid_amount',
-				sprintf( 'Refund amount must be between 0 and the remaining refundable amount (%s).', wc_format_decimal( $remaining ) ),
-				array( 'status' => 400 )
+			// Server-side amount validation — never trust the SaaS number alone.
+			// Failure here is before any refund/side effect, so release the claim.
+			$remaining = (float) $order->get_total() - (float) $order->get_total_refunded();
+			if ( $amount <= 0 || $amount > $remaining + 0.005 ) {
+				Saas_Connector_Idempotency::release_refund( $idempotency_key, $owner );
+				return new WP_Error(
+					'invalid_amount',
+					sprintf( 'Refund amount must be between 0 and the remaining refundable amount (%s).', wc_format_decimal( $remaining ) ),
+					array( 'status' => 400 )
+				);
+			}
+
+			// Gateway support is checked BEFORE creating anything.
+			if ( $refund_payment && ! $this->gateway_supports_refunds( $order ) ) {
+				Saas_Connector_Idempotency::release_refund( $idempotency_key, $owner );
+				return new WP_Error(
+					'gateway_no_refunds',
+					'The order\'s payment gateway does not support automatic refunds.',
+					array( 'status' => 400 )
+				);
+			}
+
+			// 1) Create the refund record WITHOUT moving money.
+			$refund = wc_create_refund(
+				array(
+					'order_id'       => $order->get_id(),
+					'amount'         => $amount,
+					'reason'         => $reason,
+					'refund_payment' => false,
+					'restock_items'  => $restock_items,
+				)
 			);
-		}
+			if ( is_wp_error( $refund ) ) {
+				// Creation failed: no refund exists and no money moved — release.
+				Saas_Connector_Idempotency::release_refund( $idempotency_key, $owner );
+				return new WP_Error( 'refund_failed', $refund->get_error_message(), array( 'status' => 500 ) );
+			}
+			$refund_created = true;
 
-		// Gateway support is checked BEFORE creating anything.
-		if ( $refund_payment && ! $this->gateway_supports_refunds( $order ) ) {
-			return new WP_Error(
-				'gateway_no_refunds',
-				'The order\'s payment gateway does not support automatic refunds.',
-				array( 'status' => 400 )
-			);
-		}
-
-		// 1) Create the refund record WITHOUT moving money.
-		$refund = wc_create_refund(
-			array(
-				'order_id'       => $order->get_id(),
-				'amount'         => $amount,
-				'reason'         => $reason,
-				'refund_payment' => false,
-				'restock_items'  => $restock_items,
-			)
-		);
-		if ( is_wp_error( $refund ) ) {
-			return new WP_Error( 'refund_failed', $refund->get_error_message(), array( 'status' => 500 ) );
-		}
-
-		// 2) Stamp the idempotency key BEFORE any gateway call (plan3 §2.2).
-		if ( '' !== $idempotency_key ) {
+			// 2) Stamp the idempotency key BEFORE any gateway call (plan3 §2.2).
 			$refund->update_meta_data( self::META_IDEMPOTENCY_KEY, $idempotency_key );
-		}
-		$refund->update_meta_data( '_saas_origin', 'saas' );
-		$refund->save();
-
-		// 3) Optionally move the money; roll the record back on gateway failure
-		//    (mirrors wc_create_refund's own refund_payment behavior).
-		if ( $refund_payment ) {
-			$gateway_result = $this->process_gateway_refund( $order, (float) $refund->get_amount(), $reason );
-			if ( is_wp_error( $gateway_result ) ) {
-				wp_delete_post( $refund->get_id(), true );
-				return $gateway_result;
-			}
-			$refund->update_meta_data( self::META_GATEWAY_REFUNDED, 'yes' );
+			$refund->update_meta_data( '_saas_origin', 'saas' );
 			$refund->save();
+
+			// 3) Optionally move the money; roll the record back on gateway failure
+			//    (mirrors wc_create_refund's own refund_payment behavior).
+			if ( $refund_payment ) {
+				$side_effect_started = true;
+				$gateway_result      = $this->process_gateway_refund( $order, (float) $refund->get_amount(), $reason );
+				if ( is_wp_error( $gateway_result ) ) {
+					// The gateway declined; roll back the refund record. The
+					// movement was ATTEMPTED, so the claim is NOT released — a
+					// blind retry must never risk a second movement. The failure
+					// is explicit to the SaaS (Command Center) instead.
+					wp_delete_post( $refund->get_id(), true );
+					return $gateway_result;
+				}
+				$refund->update_meta_data( self::META_GATEWAY_REFUNDED, 'yes' );
+				$refund->save();
+			}
+
+			// Reload for an accurate post-refund snapshot (Woo may auto-set the
+			// order to "refunded" on a full refund).
+			$order    = wc_get_order( $order->get_id() );
+			$response = $this->refund_response( $order, $refund, false );
+
+			// Persist the result in the SAME claim row so a later replay returns
+			// it immediately (the row is the durable idempotency record).
+			Saas_Connector_Idempotency::complete_refund( $idempotency_key, $owner, $response->get_status(), $response->get_data() );
+			return $response;
+		} catch ( \Throwable $e ) {
+			// Release only when nothing irreversible has happened yet.
+			if ( ! $refund_created && ! $side_effect_started ) {
+				Saas_Connector_Idempotency::release_refund( $idempotency_key, $owner );
+			}
+			if ( function_exists( 'wc_get_logger' ) ) {
+				wc_get_logger()->error(
+					'SaaS refund: unexpected error on order #' . $order->get_id() . ' (details redacted).',
+					array( 'source' => 'saas-connector' )
+				);
+			}
+			return new WP_Error(
+				'refund_failed',
+				'The refund could not be completed.',
+				array( 'status' => 500 )
+			);
 		}
-
-		// Reload for an accurate post-refund snapshot (Woo may auto-set the
-		// order to "refunded" on a full refund).
-		$order = wc_get_order( $order->get_id() );
-
-		return $this->refund_response( $order, $refund, false );
 	}
 
 	/**

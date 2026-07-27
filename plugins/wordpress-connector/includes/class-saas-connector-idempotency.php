@@ -25,6 +25,15 @@ class Saas_Connector_Idempotency {
 	/** Stored responses expire after this many days (belt-and-braces GC). */
 	const TTL_DAYS = 7;
 
+	/**
+	 * status_code marker for a refund claim that is owned but still executing
+	 * (HTTP 102 Processing). A completed claim overwrites it with the real 2xx.
+	 */
+	const REFUND_CLAIM_IN_PROGRESS = 102;
+
+	/** Namespaces refund claim rows so they can never collide with wrap() rows. */
+	const REFUND_CLAIM_PREFIX = 'refund_claim:';
+
 	/** Bump when the table shape changes; checked on plugins_loaded. */
 	const SCHEMA_VERSION = '1';
 
@@ -168,5 +177,121 @@ class Saas_Connector_Idempotency {
 			// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is plugin-controlled.
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$table} WHERE created_at <= %s", $cutoff ) );
 		}
+	}
+
+	/** sha256 of a namespaced refund idempotency key (bounded, indexable). */
+	private static function refund_key_hash( $raw_key ) {
+		return hash( 'sha256', self::REFUND_CLAIM_PREFIX . $raw_key );
+	}
+
+	/**
+	 * Atomically claim ownership of a refund for an idempotency key (P0.1).
+	 *
+	 * Reuses this table's PRIMARY KEY(key_hash) as the concurrency primitive: an
+	 * INSERT IGNORE succeeds for exactly ONE request; every concurrent duplicate
+	 * sees affected-rows 0 and inspects the existing row. The winner proceeds to
+	 * create the WooCommerce refund and (optionally) move money; a duplicate
+	 * either replays a stored completed response or is told to back off. This is
+	 * an ownership claim, not a session lock, so it is independent of the DB
+	 * connection lifecycle and survives a process crash as a durable row.
+	 *
+	 * @param string $raw_key Refund idempotency key.
+	 * @param string $owner   Unique owner token for this request (the command id).
+	 * @return array{state:string,status?:int,response?:array} state is one of
+	 *         'owned' (caller may proceed), 'completed' (replay 'response'/'status')
+	 *         or 'in_progress' (another owner holds the claim — caller returns 503).
+	 */
+	public static function claim_refund( $raw_key, $owner ) {
+		global $wpdb;
+		$table    = self::table();
+		$key_hash = self::refund_key_hash( $raw_key );
+
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is plugin-controlled.
+		$affected = $wpdb->query(
+			$wpdb->prepare(
+				"INSERT IGNORE INTO {$table} (key_hash, command_id, status_code, response, created_at) VALUES (%s, %s, %d, NULL, %s)",
+				$key_hash,
+				substr( (string) $owner, 0, 64 ),
+				self::REFUND_CLAIM_IN_PROGRESS,
+				gmdate( 'Y-m-d H:i:s' )
+			)
+		);
+
+		if ( 1 === $affected ) {
+			return array( 'state' => 'owned' );
+		}
+
+		// Lost the claim — inspect the existing row.
+		// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is plugin-controlled.
+		$row = $wpdb->get_row(
+			$wpdb->prepare( "SELECT status_code, response FROM {$table} WHERE key_hash = %s", $key_hash ),
+			ARRAY_A
+		);
+		if ( is_array( $row ) ) {
+			$status = (int) $row['status_code'];
+			if ( $status >= 200 && $status < 300 ) {
+				$body = json_decode( (string) $row['response'], true );
+				if ( is_array( $body ) ) {
+					$body['replayed'] = true;
+					return array(
+						'state'    => 'completed',
+						'status'   => $status,
+						'response' => $body,
+					);
+				}
+			}
+		}
+
+		// In progress (102) or an unreadable row — do NOT take over in P0.
+		return array( 'state' => 'in_progress' );
+	}
+
+	/**
+	 * Persist a refund's final result into its claim row (owner-scoped). The row
+	 * is kept (not deleted) so a later replay returns the same response at once.
+	 *
+	 * @param string $raw_key Refund idempotency key.
+	 * @param string $owner   Owner token that created the claim.
+	 * @param int    $status  Final HTTP status (2xx).
+	 * @param mixed  $data    Response body (JSON-encodable, non-sensitive).
+	 * @return bool True when the owning row was updated.
+	 */
+	public static function complete_refund( $raw_key, $owner, $status, $data ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		return (bool) $wpdb->query(
+			$wpdb->prepare(
+				"UPDATE {$table} SET status_code = %d, response = %s WHERE key_hash = %s AND command_id = %s",
+				(int) $status,
+				wp_json_encode( $data ),
+				self::refund_key_hash( $raw_key ),
+				substr( (string) $owner, 0, 64 )
+			)
+		);
+	}
+
+	/**
+	 * Release an in-progress refund claim (owner-scoped). Only deletes a row that
+	 * is still IN_PROGRESS and owned by this token — a completed row is never
+	 * dropped. Used only when a request fails BEFORE any refund record is created
+	 * and BEFORE any gateway movement is attempted.
+	 *
+	 * @param string $raw_key Refund idempotency key.
+	 * @param string $owner   Owner token that created the claim.
+	 * @return bool True when the owning in-progress row was deleted.
+	 */
+	public static function release_refund( $raw_key, $owner ) {
+		global $wpdb;
+		$table = self::table();
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		return (bool) $wpdb->query(
+			$wpdb->prepare(
+				"DELETE FROM {$table} WHERE key_hash = %s AND command_id = %s AND status_code = %d",
+				self::refund_key_hash( $raw_key ),
+				substr( (string) $owner, 0, 64 ),
+				self::REFUND_CLAIM_IN_PROGRESS
+			)
+		);
 	}
 }
