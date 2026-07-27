@@ -16,7 +16,15 @@ declare global {
       connector?: {
         storeId: string;
         connectionId: string;
+        // Presented connector API key — REQUEST-SCOPED only, used solely by
+        // `verifyConnectorSignature` as the HMAC secret. Never logged, never
+        // returned to handlers (getConnector omits it) or in any response.
+        key: string;
       };
+      // Raw request body bytes captured by express.json's `verify` hook, so the
+      // connector HMAC can be checked against the exact bytes the plugin signed
+      // (not a re-serialization of the parsed body).
+      rawBody?: Buffer;
     }
   }
 }

@@ -44,7 +44,17 @@ export function createApp(): Express {
   });
   app.use(cors({ origin: corsOrigin, credentials: true }));
   app.use(compression());
-  app.use(express.json({ limit: "1mb" }));
+  // Capture the raw JSON body bytes (same 1mb limit) so connector routes can
+  // verify the plugin's HMAC over the exact bytes it signed. Harmless for every
+  // other route — it only stashes a buffer; parsing behavior is unchanged.
+  app.use(
+    express.json({
+      limit: "1mb",
+      verify: (req, _res, buf) => {
+        (req as express.Request).rawBody = buf;
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: true, limit: "1mb" }));
   app.use(requestLogger);
 

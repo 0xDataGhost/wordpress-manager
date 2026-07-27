@@ -71,6 +71,10 @@ export const authenticateConnector: RequestHandler = async (
     req.connector = {
       storeId: connection.storeId,
       connectionId: connection.id,
+      // Request-scoped: the presented key doubles as the HMAC secret for
+      // `verifyConnectorSignature` (which runs next). `getConnector` does not
+      // expose it, and it is never logged or returned.
+      key: raw,
     };
     next();
   } catch (err) {
