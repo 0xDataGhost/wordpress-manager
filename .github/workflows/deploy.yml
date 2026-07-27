@@ -17,6 +17,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Proves the deploy migration gate: a failing migration must abort before
+      # the API restart. Runs on every event so a regression fails the PR.
+      - name: Verify deploy migration gate
+        run: bash scripts/remote-deploy.test.sh
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -69,13 +74,8 @@ jobs:
 
       - name: Install deps, migrate & restart
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        # The remote sequence lives in scripts/remote-deploy.sh (version
+        # controlled + covered by remote-deploy.test.sh). It runs under
+        # `set -euo pipefail`, so a migration failure aborts before the restart.
         run: |
-          ssh -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} << 'REMOTE'
-            set -e
-            cd /var/www/wordpress-manager/api
-            npm ci --omit=dev
-            node --env-file=.env dist/db/migrate.js 2>/dev/null || \
-              node -r dotenv/config dist/db/migrate.js 2>/dev/null || \
-              echo "No migration script found — skipping"
-            sudo /usr/local/bin/restart-manager-api
-          REMOTE
+          ssh -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} 'bash -s' < scripts/remote-deploy.sh
