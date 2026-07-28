@@ -2,6 +2,7 @@ import { Router } from "express";
 import { asyncHandler } from "../../lib/async-handler";
 import { authenticate } from "../../middleware/authenticate";
 import { authenticateConnector } from "../../middleware/authenticate-connector";
+import { verifyConnectorSignature } from "../../middleware/verify-connector-signature";
 import { requirePermission } from "../../middleware/authorize";
 import { validate } from "../../middleware/validate";
 import {
@@ -34,30 +35,35 @@ const router = Router();
 router.post(
   "/products",
   authenticateConnector,
+  verifyConnectorSignature,
   validate({ body: productWebhookSchema }),
   asyncHandler(productWebhookHandler),
 );
 router.post(
   "/orders",
   authenticateConnector,
+  verifyConnectorSignature,
   validate({ body: orderWebhookSchema }),
   asyncHandler(orderWebhookHandler),
 );
 router.post(
   "/customers",
   authenticateConnector,
+  verifyConnectorSignature,
   validate({ body: customerWebhookSchema }),
   asyncHandler(customerWebhookHandler),
 );
 router.post(
   "/coupons",
   authenticateConnector,
+  verifyConnectorSignature,
   validate({ body: couponWebhookSchema }),
   asyncHandler(couponWebhookHandler),
 );
 router.post(
   "/reviews",
   authenticateConnector,
+  verifyConnectorSignature,
   validate({ body: reviewWebhookSchema }),
   asyncHandler(reviewWebhookHandler),
 );

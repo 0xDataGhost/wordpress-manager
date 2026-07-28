@@ -32,8 +32,15 @@ webhooks, and executes **named, idempotent commands** the SaaS issues. It holds
 
 ## Security model
 
-- **HMAC-SHA256** over `"{timestamp}.{body}"` on every inbound and outbound request,
-  with a 300s timestamp window (replay defense). See `class-saas-connector-signature.php`.
+- **HMAC-SHA256** over `"{timestamp}.{body}"` on every request in both directions
+  (shared secret = the connector API key). The SaaS verifies the signature the
+  connector sends on its signed routes (connect/verify/disconnect/sync and the
+  `webhooks/*` posts); `sync/products` push and the public `health` endpoint are
+  not signature-gated. This is a **bounded freshness window (300s)** — a captured
+  request can still be re-sent inside that window, so it is *not* strict
+  single-use replay prevention; preventing duplicate side effects is the job of
+  the idempotency layer (`X-Saas-Idempotency-Key`), not the signature. See
+  `class-saas-connector-signature.php`.
 - **Idempotency**: mutating requests carry `X-Saas-Idempotency-Key`; a replay returns
   the stored result without re-applying (`class-saas-connector-idempotency.php`, durable
   table). Refunds additionally key their WooCommerce refund on the SaaS key **before**
