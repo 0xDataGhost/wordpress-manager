@@ -6,6 +6,7 @@ import {
 } from "../../db/schema/store-connections";
 import { generateApiKey } from "../../lib/api-key";
 import { encryptSecret } from "../../lib/connector-crypto";
+import { wpRequest } from "./wp-client";
 
 /** Returns the connection row for a store, or null when none exists yet. */
 export async function getConnectionByStoreId(
@@ -144,6 +145,50 @@ export async function recordHealthCheck(
     throw new Error("Failed to record health check");
   }
   return updated;
+}
+
+/**
+ * Best-effort live refresh of the connector-reported version + health from the
+ * site's /health endpoint.
+ *
+ * `connector_version` (and wp/wc versions) are persisted only by the connect
+ * handshake (`markConnected`), so after a plugin UPDATE — a file overwrite with
+ * no re-connect — the stored version goes stale and the dashboard keeps showing
+ * the old one. This re-reads the live plugin version (the GET is cache-busted by
+ * wpRequest, so a page cache can't serve a stale value) and updates the snapshot
+ * so the status view reflects what is actually installed.
+ *
+ * Never throws: on any failure the current row is returned unchanged so the
+ * read-only status endpoint stays resilient when the site is unreachable.
+ */
+export async function refreshConnectorHealth(
+  connection: StoreConnectionRow,
+): Promise<StoreConnectionRow> {
+  if (connection.status !== "connected" || !connection.siteUrl) {
+    return connection;
+  }
+  try {
+    const result = await wpRequest(connection, "GET", "health");
+    if (!result.ok || !result.data || typeof result.data !== "object") {
+      return connection;
+    }
+    const version = (result.data as { pluginVersion?: unknown }).pluginVersion;
+    const now = new Date();
+    const [updated] = await db
+      .update(storeConnections)
+      .set({
+        connectorVersion:
+          typeof version === "string" ? version : connection.connectorVersion,
+        lastHealthCheckAt: now,
+        lastHealthStatus: "ok",
+        updatedAt: now,
+      })
+      .where(eq(storeConnections.id, connection.id))
+      .returning();
+    return updated ?? connection;
+  } catch {
+    return connection;
+  }
 }
 
 /** Stamps the connection's last successful data sync (any entity). */

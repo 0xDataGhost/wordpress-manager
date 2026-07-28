@@ -11,6 +11,7 @@ import {
   issueApiKey,
   markConnected,
   recordHealthCheck,
+  refreshConnectorHealth,
 } from "./connections.service";
 import {
   disconnectedStatusDto,
@@ -66,8 +67,12 @@ export async function connectionStatus(
 ): Promise<void> {
   const { storeId } = getAuth(req);
   const connection = await getConnectionByStoreId(storeId);
-  const dto = connection
-    ? toConnectionStatusDto(connection)
+  // Re-read the live plugin version so a connector UPDATE (no re-connect) is
+  // reflected instead of the stale handshake snapshot. Best-effort: falls back
+  // to the stored row if the site is unreachable.
+  const fresh = connection ? await refreshConnectorHealth(connection) : null;
+  const dto = fresh
+    ? toConnectionStatusDto(fresh)
     : disconnectedStatusDto(storeId);
 
   res.status(200).json(successResponse(dto, ""));
