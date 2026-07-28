@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { env } from "../../config/env";
 import { logger } from "../../lib/logger";
 import { ServiceUnavailableError } from "../../lib/errors";
@@ -136,6 +137,27 @@ function buildUrl(siteUrl: string, path: string): string {
 }
 
 /**
+ * Cache-busting query parameter appended to every connector GET.
+ *
+ * The connected WordPress site may sit behind a page cache (LiteSpeed, a CDN,
+ * etc.) that caches REST GET responses. A stale cached read-back after a write
+ * makes a successful store-config change look like it never applied: the write
+ * (POST/PUT/DELETE) hits live PHP and persists, but the follow-up GET is served
+ * an old cached page, so the dashboard reports success yet shows the old value.
+ * A unique value per GET forces a cache miss so the SaaS always reads live
+ * WooCommerce state. The HMAC signature covers only "{timestamp}.{body}", so the
+ * query string never affects authentication.
+ */
+export const CACHE_BUSTER_PARAM = "_saas_cb";
+
+/** Appends a unique cache-buster query param, preserving any existing query. */
+export function appendCacheBuster(path: string): string {
+  const separator = path.includes("?") ? "&" : "?";
+  const token = `${Date.now().toString(36)}${randomUUID().slice(0, 8)}`;
+  return `${path}${separator}${CACHE_BUSTER_PARAM}=${token}`;
+}
+
+/**
  * Performs a signed request to the store's WordPress connector. `method` is GET
  * for pull-sync reads and POST/PUT for product publish. The body is signed with
  * the connector key exactly as the plugin expects. Returns a normalized result;
@@ -162,7 +184,10 @@ export async function wpRequest(
   // caller can return a precise 503 instead of a generic sync failure.
   const secret = resolveSecret(connection);
 
-  const url = buildUrl(connection.siteUrl, path);
+  // GET responses are the only cacheable ones; bust any page cache so a
+  // read-back after a write always reflects live WooCommerce state.
+  const requestPath = method === "GET" ? appendCacheBuster(path) : path;
+  const url = buildUrl(connection.siteUrl, requestPath);
   const jsonBody = body === undefined ? "" : JSON.stringify(body);
   const headers: Record<string, string> = {
     Accept: "application/json",

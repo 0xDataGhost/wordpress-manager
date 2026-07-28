@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isOutboundUrlAllowed } from "./wp-client";
+import {
+  appendCacheBuster,
+  CACHE_BUSTER_PARAM,
+  isOutboundUrlAllowed,
+} from "./wp-client";
 
 test("allows public http(s) site URLs", () => {
   assert.equal(isOutboundUrlAllowed("https://shop.example.com"), true);
@@ -38,4 +42,28 @@ test("blocks non-http(s) schemes and invalid URLs", () => {
   assert.equal(isOutboundUrlAllowed("file:///etc/passwd"), false);
   assert.equal(isOutboundUrlAllowed("ftp://example.com/"), false);
   assert.equal(isOutboundUrlAllowed("not a url"), false);
+});
+
+// Regression: a page cache (LiteSpeed/CDN) on the connected WordPress site was
+// serving stale GET read-backs, so a persisted store-config change looked like
+// it never applied. Connector GETs must be cache-busted so reads are always live.
+test("appendCacheBuster adds the cache-buster param on a bare path", () => {
+  const out = appendCacheBuster("settings/general");
+  assert.ok(out.startsWith("settings/general?"));
+  assert.ok(out.includes(`${CACHE_BUSTER_PARAM}=`));
+});
+
+test("appendCacheBuster preserves an existing query string", () => {
+  const out = appendCacheBuster("sync/products?page=2&per_page=50");
+  assert.ok(out.startsWith("sync/products?page=2&per_page=50&"));
+  assert.ok(out.includes(`${CACHE_BUSTER_PARAM}=`));
+  // The original query params are untouched.
+  assert.ok(out.includes("page=2"));
+  assert.ok(out.includes("per_page=50"));
+});
+
+test("appendCacheBuster yields a distinct token per call", () => {
+  const a = appendCacheBuster("settings/general");
+  const b = appendCacheBuster("settings/general");
+  assert.notEqual(a, b);
 });

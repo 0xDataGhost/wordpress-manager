@@ -121,6 +121,37 @@ class Saas_Connector_Rest {
 	 */
 	public function register() {
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
+		// The connector's REST responses must never be page-cached. A cached GET
+		// read-back after a write makes a successful change look like it never
+		// applied: the write (POST/PUT/DELETE) hits live PHP and persists, but the
+		// follow-up GET is served a stale cached page. Force no-cache on every
+		// saas/v1 response so LiteSpeed / a CDN / any intermediary always serve live.
+		add_filter( 'rest_post_dispatch', array( $this, 'send_no_cache_headers' ), 10, 3 );
+	}
+
+	/**
+	 * Force no-cache headers on every response under the connector namespace so
+	 * page caches never serve a stale connector read-back.
+	 *
+	 * @param WP_HTTP_Response $response Result about to be served.
+	 * @param WP_REST_Server   $server  Server instance.
+	 * @param WP_REST_Request  $request Request used to generate the response.
+	 * @return WP_HTTP_Response
+	 */
+	public function send_no_cache_headers( $response, $server, WP_REST_Request $request ) {
+		$route = $request->get_route();
+		if ( ! is_string( $route ) || 0 !== strpos( $route, '/' . self::NAMESPACE . '/' ) ) {
+			return $response;
+		}
+		if ( $response instanceof WP_HTTP_Response ) {
+			$response->header( 'Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0' );
+			$response->header( 'Pragma', 'no-cache' );
+			// LiteSpeed honors this backend signal to skip caching the response.
+			$response->header( 'X-LiteSpeed-Cache-Control', 'no-cache' );
+		}
+		// Tell the LiteSpeed runtime (when present) not to cache this request.
+		do_action( 'litespeed_control_set_nocache', 'saas connector rest must be live' );
+		return $response;
 	}
 
 	/**
