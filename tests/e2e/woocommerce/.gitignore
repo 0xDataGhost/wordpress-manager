@@ -1,0 +1,5 @@
+# Runtime artifacts produced by run.sh — never committed.
+report.txt
+report.json
+*.log
+.env

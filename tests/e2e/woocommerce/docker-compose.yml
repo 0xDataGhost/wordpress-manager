@@ -1,0 +1,143 @@
+# Disposable, fully isolated WooCommerce connector E2E stack.
+# Project/network/volume/container names are unique to this harness; nothing here
+# reuses any other container, port, database, or volume on the host.
+# ALL credentials/secrets are injected from the environment by run.sh at runtime —
+# none are committed here (the ${...} values have NO defaults on purpose).
+name: wpm-woo-e2e
+
+networks:
+  wpm-woo-e2e-net:
+    name: wpm-woo-e2e-net
+
+volumes:
+  wpm-woo-e2e-db-data:
+  wpm-woo-e2e-wp-data:
+  wpm-woo-e2e-pg-data:
+  wpm-woo-e2e-api-modules:
+
+services:
+  mariadb:
+    # Pinned by digest — deterministic; never resolves to a newer 11.x. (See README matrix.)
+    image: mariadb:11@sha256:efb4959ef2c835cd735dbc388eb9ad6aab0c78dd64febcd51bc17481111890c4
+    container_name: wpm-woo-e2e-mariadb
+    networks: [wpm-woo-e2e-net]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${WPM_E2E_DB_ROOT_PASSWORD:?set by run.sh}
+      MARIADB_DATABASE: wordpress
+      MARIADB_USER: wpuser
+      MARIADB_PASSWORD: ${WPM_E2E_DB_PASSWORD:?set by run.sh}
+    volumes:
+      - wpm-woo-e2e-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  wordpress:
+    # Pinned by digest. run.sh then pins WP core to WPM_E2E_WORDPRESS_VERSION (default
+    # 7.0.2) via `wp core update --version --force` — no silent upgrade to latest.
+    image: wordpress:6.6-php8.2-apache@sha256:c30c1376b4d2c9d1e2328c2ee6149d133104d65873a98cbc6adc743a2964c4ba
+    container_name: wpm-woo-e2e-wp
+    networks: [wpm-woo-e2e-net]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: wpm-woo-e2e-mariadb
+      WORDPRESS_DB_USER: wpuser
+      WORDPRESS_DB_PASSWORD: ${WPM_E2E_DB_PASSWORD:?set by run.sh}
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_DEBUG: "1"
+      # WP addresses itself by the docker service name so the SaaS (same network)
+      # can reach it AND the SaaS SSRF egress guard passes (a hostname, not a
+      # private-IP literal). See README "Environment accommodations".
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_HOME', 'http://wpm-woo-e2e-wp');
+        define('WP_SITEURL', 'http://wpm-woo-e2e-wp');
+        define('WP_DEBUG_LOG', true);
+        define('DISABLE_WP_CRON', true);
+    volumes:
+      - wpm-woo-e2e-wp-data:/var/www/html
+      - ../../../plugins/wordpress-connector:/var/www/html/wp-content/plugins/wordpress-connector:ro
+      - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+    ports:
+      - "127.0.0.1:${WPM_E2E_WP_PORT:-8391}:80"
+
+  wpcli:
+    image: wordpress:cli-php8.2@sha256:b93ed9324c515901534955dfb528b7e1de158827815d7bb699d774b6bb6df8aa
+    container_name: wpm-woo-e2e-wpcli
+    user: "33:33"
+    networks: [wpm-woo-e2e-net]
+    depends_on: [wordpress]
+    environment:
+      WORDPRESS_DB_HOST: wpm-woo-e2e-mariadb
+      WORDPRESS_DB_USER: wpuser
+      WORDPRESS_DB_PASSWORD: ${WPM_E2E_DB_PASSWORD:?set by run.sh}
+      WORDPRESS_DB_NAME: wordpress
+    volumes:
+      - wpm-woo-e2e-wp-data:/var/www/html
+      - ../../../plugins/wordpress-connector:/var/www/html/wp-content/plugins/wordpress-connector:ro
+      - ./mu-plugins:/var/www/html/wp-content/mu-plugins:ro
+      - ./php:/e2e-php:ro
+    entrypoint: ["tail", "-f", "/dev/null"]
+
+  postgres:
+    image: postgres:16-alpine@sha256:16bc17c64a573ef34162af9298258d1aec548232985b33ed7b1eac33ba35c229
+    container_name: wpm-woo-e2e-postgres
+    networks: [wpm-woo-e2e-net]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${WPM_E2E_PG_PASSWORD:?set by run.sh}
+      POSTGRES_DB: saas
+    volumes:
+      - wpm-woo-e2e-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine@sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
+    container_name: wpm-woo-e2e-redis
+    networks: [wpm-woo-e2e-net]
+
+  api:
+    image: node:20-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5
+    container_name: wpm-woo-e2e-api
+    working_dir: /app
+    networks: [wpm-woo-e2e-net]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      NODE_ENV: development
+      # SaaS listens on 8080 — a WordPress-approved safe port — so the connector's
+      # wp_http_validate_url() port check passes WITHOUT a mu-plugin port filter.
+      PORT: "8080"
+      HOST: 0.0.0.0
+      API_PREFIX: /api/v1
+      LOG_LEVEL: warn
+      CORS_ORIGIN: "*"
+      DATABASE_URL: postgresql://postgres:${WPM_E2E_PG_PASSWORD:?set by run.sh}@wpm-woo-e2e-postgres:5432/saas
+      REDIS_URL: redis://wpm-woo-e2e-redis:6379
+      BCRYPT_ROUNDS: "10"
+      JWT_ACCESS_SECRET: ${WPM_E2E_JWT_ACCESS_SECRET:?set by run.sh}
+      JWT_REFRESH_SECRET: ${WPM_E2E_JWT_REFRESH_SECRET:?set by run.sh}
+      # Required for SaaS->WP outbound signing (encrypts the stored connector key).
+      CONNECTOR_ENCRYPTION_KEY: ${WPM_E2E_CONNECTOR_ENCRYPTION_KEY:?set by run.sh}
+      WP_HTTP_TIMEOUT_MS: "20000"
+    volumes:
+      - ../../../apps/api:/app
+      # Named volume shadows the host's macOS node_modules so an in-container
+      # `npm ci` (linux bcrypt) never touches the host install.
+      - wpm-woo-e2e-api-modules:/app/node_modules
+    command:
+      - bash
+      - -lc
+      - "[ -x node_modules/.bin/tsx ] || npm ci --no-audit --no-fund; npm run db:migrate && npm run db:seed && npm run dev"
+    ports:
+      - "127.0.0.1:${WPM_E2E_API_PORT:-4391}:8080"
