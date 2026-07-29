@@ -14,6 +14,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { forgotPassword } from "@/lib/auth-api";
+import { ApiError } from "@/lib/http";
 
 const schema = z.object({
   email: z
@@ -29,15 +31,26 @@ export function ForgotPasswordPage() {
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<ForgotForm>({
     resolver: zodResolver(schema),
     defaultValues: { email: "" },
   });
 
-  // UI-only in Phase 1.
-  const onSubmit = handleSubmit(() => {
-    setSent(true);
+  const onSubmit = handleSubmit(async (values) => {
+    try {
+      // The response is intentionally generic (no account enumeration): show the
+      // same confirmation regardless of whether the email is registered.
+      await forgotPassword(values.email);
+      setSent(true);
+    } catch (error) {
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : "تعذّر إرسال الطلب. تحقق من اتصالك وحاول مرة أخرى.";
+      setError("root", { message });
+    }
   });
 
   return (
@@ -60,6 +73,15 @@ export function ForgotPasswordPage() {
           </div>
         ) : (
           <form onSubmit={onSubmit} className="space-y-4" noValidate>
+            {errors.root ? (
+              <div
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              >
+                {errors.root.message}
+              </div>
+            ) : null}
+
             <div className="space-y-2">
               <Label htmlFor="email">البريد الإلكتروني</Label>
               <Input
@@ -77,7 +99,7 @@ export function ForgotPasswordPage() {
               ) : null}
             </div>
             <Button type="submit" className="w-full" disabled={isSubmitting}>
-              إرسال رابط الاستعادة
+              {isSubmitting ? "جارٍ الإرسال…" : "إرسال رابط الاستعادة"}
             </Button>
           </form>
         )}

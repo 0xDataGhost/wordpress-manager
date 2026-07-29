@@ -83,3 +83,27 @@ export function logout(refreshToken: string): Promise<{ loggedOut: boolean }> {
     auth: false,
   });
 }
+
+/**
+ * Starts a password reset. The backend always returns the same generic response
+ * whether or not the email exists, so callers must NOT branch on the result.
+ */
+export function forgotPassword(email: string): Promise<{ status: string }> {
+  return apiRequest<{ status: string }>("/auth/forgot-password", {
+    method: "POST",
+    body: { email },
+    auth: false,
+  });
+}
+
+/** Completes a password reset with the token from the emailed link. */
+export function resetPassword(
+  token: string,
+  password: string,
+): Promise<{ status: string }> {
+  return apiRequest<{ status: string }>("/auth/reset-password", {
+    method: "POST",
+    body: { token, password },
+    auth: false,
+  });
+}

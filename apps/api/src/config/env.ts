@@ -175,6 +175,37 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(10),
+  // Password reset (F-P0-01). Dedicated HMAC secret used by lib/password-reset-token
+  // to fingerprint reset tokens at rest — MUST NOT reuse JWT/connector/digital-code/
+  // customer-token secrets (per-purpose keys, see PROJECT-BRIEF). Optional so dev/test
+  // still boot without it; REQUIRED in production (guard below). Used verbatim as the
+  // HMAC secret, so only non-emptiness is enforced (use a strong random value — see
+  // `npm run secrets:generate`).
+  PASSWORD_RESET_HASH_KEY: optionalSecret,
+  // Reset-token lifetime in minutes (short-lived, single-use).
+  PASSWORD_RESET_TOKEN_TTL_MINUTES: z.coerce
+    .number()
+    .int()
+    .min(5)
+    .max(1440)
+    .default(30),
+  // Max forgot-/reset-password attempts per window (own buckets; reuses the auth
+  // window + enabled flag). Stricter than the shared auth max by default.
+  PASSWORD_RESET_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
+  // SMTP transport for transactional email (the password-reset link). When SMTP_HOST
+  // is unset, dev/test log the message via nodemailer's jsonTransport and production
+  // logs a warning (no delivery) — set these to deliver real email. Never hardcode
+  // credentials; keep them in the environment / a secret manager.
+  SMTP_HOST: optionalSecret,
+  SMTP_PORT: z.coerce.number().int().positive().max(65535).default(587),
+  SMTP_SECURE: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
+  SMTP_USER: optionalSecret,
+  SMTP_PASSWORD: optionalSecret,
+  // Envelope From address for outgoing mail, e.g. `Store <no-reply@example.com>`.
+  SMTP_FROM: optionalSecret,
 });
 
 const parsed = envSchema.safeParse(process.env);
@@ -195,31 +226,87 @@ export const isProduction = env.NODE_ENV === "production";
 export const isDevelopment = env.NODE_ENV === "development";
 export const isTest = env.NODE_ENV === "test";
 
-// Production startup guard: a wildcard CORS origin combined with
-// `credentials: true` lets ANY website make credentialed requests on behalf of
-// a logged-in user (the `cors` package reflects the request Origin rather than
-// sending `*`). Refuse to boot in production with an open origin — set
-// CORS_ORIGIN to an explicit comma-separated allowlist instead.
-if (isProduction && env.CORS_ORIGIN === "*") {
+/** The cross-field config a boot guard checks (a subset of Env). */
+export interface ConfigCheckEnv {
+  CORS_ORIGIN: string;
+  DIGITAL_CODE_ENCRYPTION_KEY?: string;
+  DIGITAL_CODE_HASH_KEY?: string;
+  PASSWORD_RESET_HASH_KEY?: string;
+  SMTP_HOST?: string;
+  SMTP_FROM?: string;
+  SMTP_USER?: string;
+  SMTP_PASSWORD?: string;
+}
+
+/**
+ * Cross-field configuration rules Zod can't express. Pure and exported so the
+ * boot guard and the boot-validation tests share ONE source of truth. Returns a
+ * list of human-readable problems; an empty array means the config is valid.
+ */
+export function collectConfigErrors(
+  cfg: ConfigCheckEnv,
+  isProd: boolean,
+): string[] {
+  const errors: string[] = [];
+
+  // A wildcard CORS origin with `credentials: true` lets ANY site make
+  // credentialed requests on behalf of a logged-in user. Refuse it in prod.
+  if (isProd && cfg.CORS_ORIGIN === "*") {
+    errors.push(
+      "CORS_ORIGIN must be an explicit origin allowlist in production (wildcard '*' is not allowed with credentialed requests).",
+    );
+  }
+
+  // Digital-code keys are a pair: one-without-the-other silently breaks import.
+  if (
+    Boolean(cfg.DIGITAL_CODE_ENCRYPTION_KEY) !==
+    Boolean(cfg.DIGITAL_CODE_HASH_KEY)
+  ) {
+    errors.push(
+      "DIGITAL_CODE_ENCRYPTION_KEY and DIGITAL_CODE_HASH_KEY must both be set or both be unset.",
+    );
+  }
+
+  // Password reset must have its dedicated fingerprint key in production.
+  if (isProd && !cfg.PASSWORD_RESET_HASH_KEY) {
+    errors.push(
+      "PASSWORD_RESET_HASH_KEY is required in production (used to fingerprint password-reset tokens).",
+    );
+  }
+
+  // Production MUST deliver the reset email via a real SMTP transport — the
+  // jsonTransport fallback is dev/test only, never a silent prod fallback.
+  if (isProd && (!cfg.SMTP_HOST || !cfg.SMTP_FROM)) {
+    errors.push(
+      "SMTP_HOST and SMTP_FROM are required in production (the password-reset email must be delivered by a real SMTP transport; jsonTransport is dev/test only).",
+    );
+  }
+  // A configured host needs a From address in every environment.
+  if (cfg.SMTP_HOST && !cfg.SMTP_FROM) {
+    errors.push("SMTP_FROM is required when SMTP_HOST is set.");
+  }
+  // SMTP auth is all-or-nothing.
+  if (Boolean(cfg.SMTP_USER) !== Boolean(cfg.SMTP_PASSWORD)) {
+    errors.push(
+      "SMTP_USER and SMTP_PASSWORD must both be set or both be unset.",
+    );
+  }
+
+  return errors;
+}
+
+const configErrors = collectConfigErrors(env, isProduction);
+if (configErrors.length > 0) {
   console.error(
-    "Invalid configuration: CORS_ORIGIN must be an explicit origin allowlist in production (wildcard '*' is not allowed with credentialed requests).",
+    "Invalid configuration:\n" +
+      configErrors.map((e) => `  - ${e}`).join("\n"),
   );
   process.exit(1);
 }
 
-// Digital code key pair consistency guard: the two keys must be set together.
-// Having one but not the other is an operator error — import would silently
-// appear to work but the module gate in digital-inventory.import would throw
-// at the first request. Fail fast at boot so the problem is visible immediately.
-if (
-  (env.DIGITAL_CODE_ENCRYPTION_KEY && !env.DIGITAL_CODE_HASH_KEY) ||
-  (!env.DIGITAL_CODE_ENCRYPTION_KEY && env.DIGITAL_CODE_HASH_KEY)
-) {
-  console.error(
-    "Invalid configuration: DIGITAL_CODE_ENCRYPTION_KEY and DIGITAL_CODE_HASH_KEY must both be set or both be unset.",
-  );
-  process.exit(1);
-}
+/** True when SMTP delivery is configured (host + from). Never throws. */
+export const isEmailConfigured = (): boolean =>
+  Boolean(env.SMTP_HOST && env.SMTP_FROM);
 
 /** Allowed CORS origins resolved to a value the `cors` package understands. */
 export const corsOrigin: true | string[] =

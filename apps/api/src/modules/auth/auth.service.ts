@@ -1,19 +1,33 @@
-import { and, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, eq, isNull } from "drizzle-orm";
+import { env } from "../../config/env";
 import { db } from "../../db";
+import { passwordResetTokens } from "../../db/schema/password-reset-tokens";
 import { storeUsers } from "../../db/schema/store-users";
 import { stores, type StoreRow } from "../../db/schema/stores";
 import { users, type UserRow } from "../../db/schema/users";
-import { ConflictError, UnauthorizedError } from "../../lib/errors";
+import { sendPasswordResetEmail } from "../../lib/email";
+import { ConflictError, UnauthorizedError, ValidationError } from "../../lib/errors";
 import { signAccessToken, verifyRefreshToken } from "../../lib/jwt";
+import { logger } from "../../lib/logger";
 import { hashPassword, verifyPassword } from "../../lib/password";
+import {
+  generateResetToken,
+  hashResetToken,
+  isPasswordResetConfigured,
+} from "../../lib/password-reset-token";
 import { loadPermissionKeys, loadRoleSlugs } from "../rbac/rbac.service";
 import { createStoreWithOwner, getStoreById } from "../stores/stores.service";
 import type { LoginInput, RegisterInput } from "./auth.schemas";
 import {
   issueRefreshToken,
+  revokeAllRefreshTokensForUser,
   revokeRefreshToken,
   rotateRefreshToken,
 } from "./token.service";
+
+/** Same message for every invalid/expired/used token — never reveals which. */
+const INVALID_RESET_TOKEN = "Invalid or expired reset token";
 
 export interface PublicUser {
   id: string;
@@ -202,4 +216,160 @@ export async function getMe(
   ]);
 
   return { user: toPublicUser(user), store, roles, permissions };
+}
+
+/** Composes the dashboard reset link the user opens from their email. */
+function buildResetUrl(token: string): string {
+  const base = env.PUBLIC_APP_URL ?? "http://localhost:5173";
+  const url = new URL("/reset-password", base);
+  url.searchParams.set("token", token);
+  return url.toString();
+}
+
+/**
+ * Starts a password reset for the given email. Enumeration-safe by construction:
+ * it always resolves the SAME way whether or not the account exists, and the
+ * caller always returns one generic response. The email is dispatched
+ * fire-and-forget so its latency (and success/failure) never leaks existence or
+ * affects response timing. A missing reset key or unknown/inactive account simply
+ * yields no token and no mail — never an error to the client.
+ */
+export async function requestPasswordReset(
+  email: string,
+  requestId?: string,
+): Promise<void> {
+  const correlationId = requestId ?? randomUUID();
+
+  const [user] = await db
+    .select({ id: users.id, email: users.email, isActive: users.isActive })
+    .from(users)
+    .where(eq(users.email, email))
+    .limit(1);
+
+  if (!user || !user.isActive) {
+    return;
+  }
+
+  if (!isPasswordResetConfigured()) {
+    logger.error(
+      { event: "password_reset_not_configured", requestId: correlationId },
+      "PASSWORD_RESET_HASH_KEY not configured; cannot issue a reset token",
+    );
+    return;
+  }
+
+  const token = generateResetToken();
+  const tokenHash = hashResetToken(token);
+  const expiresAt = new Date(
+    Date.now() + env.PASSWORD_RESET_TOKEN_TTL_MINUTES * 60_000,
+  );
+
+  await db.transaction(async (tx) => {
+    // One live token per user: retire any still-unused ones before issuing.
+    await tx
+      .update(passwordResetTokens)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(passwordResetTokens.userId, user.id),
+          isNull(passwordResetTokens.usedAt),
+        ),
+      );
+
+    await tx
+      .insert(passwordResetTokens)
+      .values({ userId: user.id, tokenHash, expiresAt });
+  });
+
+  // Fire-and-forget (best-effort delivery): decoupled so email latency/success
+  // never affects response timing or reveals whether the account exists. The
+  // rejection is ALWAYS handled here (it can never become an unhandled
+  // rejection). The structured failure log carries a correlation id and the
+  // transport error only — never the token, reset URL, token hash, the new
+  // password, or SMTP credentials. Reliability limitation: there is no retry or
+  // durable queue (that reduces to the missing worker, F-P1-16).
+  void sendPasswordResetEmail({
+    to: user.email,
+    resetUrl: buildResetUrl(token),
+    ttlMinutes: env.PASSWORD_RESET_TOKEN_TTL_MINUTES,
+  }).catch((err: unknown) =>
+    logger.error(
+      {
+        err,
+        event: "password_reset_email_delivery_failed",
+        requestId: correlationId,
+      },
+      "Password-reset email delivery failed",
+    ),
+  );
+}
+
+export interface ResetPasswordResult {
+  userId: string;
+  storeId: string | null;
+}
+
+/**
+ * Completes a password reset: verifies the token by its keyed fingerprint,
+ * enforces expiry + single-use atomically, sets the new password, and revokes
+ * every existing refresh session (so a leaked session — possibly the attacker's —
+ * dies). Every failure mode returns the SAME generic ValidationError so nothing
+ * is revealed about token/account state.
+ */
+export async function resetPassword(
+  token: string,
+  newPassword: string,
+): Promise<ResetPasswordResult> {
+  if (!isPasswordResetConfigured()) {
+    throw new ValidationError(INVALID_RESET_TOKEN);
+  }
+
+  const tokenHash = hashResetToken(token);
+
+  const [row] = await db
+    .select()
+    .from(passwordResetTokens)
+    .where(eq(passwordResetTokens.tokenHash, tokenHash))
+    .limit(1);
+
+  if (!row || row.usedAt || row.expiresAt.getTime() <= Date.now()) {
+    throw new ValidationError(INVALID_RESET_TOKEN);
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+
+  // ONE transaction — claim the token (single-use), change the password, and
+  // revoke every refresh session either ALL commit or ALL roll back. There is
+  // never a partial state: not "token consumed but password unchanged", not
+  // "password changed but old sessions still valid", not "password changed but
+  // token still reusable".
+  await db.transaction(async (tx) => {
+    // Atomic single-use claim: only the first reset flips used_at from NULL, so a
+    // replay (or a concurrent second request) matches 0 rows and is rejected.
+    const claimed = await tx
+      .update(passwordResetTokens)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(passwordResetTokens.id, row.id),
+          isNull(passwordResetTokens.usedAt),
+        ),
+      )
+      .returning({ id: passwordResetTokens.id });
+
+    if (claimed.length === 0) {
+      throw new ValidationError(INVALID_RESET_TOKEN);
+    }
+
+    await tx
+      .update(users)
+      .set({ passwordHash, updatedAt: new Date() })
+      .where(eq(users.id, row.userId));
+
+    // Same transaction executor → atomic with the token claim + password change.
+    await revokeAllRefreshTokensForUser(row.userId, tx);
+  });
+
+  const store = await resolveCurrentStore(row.userId);
+  return { userId: row.userId, storeId: store?.id ?? null };
 }
