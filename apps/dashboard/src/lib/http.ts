@@ -61,6 +61,8 @@ export interface RequestOptions {
   query?: Record<string, string | number | undefined>;
   /** Attach the Bearer token and enable 401-refresh retry. Defaults to true. */
   auth?: boolean;
+  /** Extra request headers (e.g. an Idempotency-Key for F-P1-19). */
+  headers?: Record<string, string>;
 }
 
 function buildUrl(path: string, query?: RequestOptions["query"]): string {
@@ -82,6 +84,7 @@ async function rawRequest(
 ): Promise<Response> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    ...options.headers,
   };
   if (token) {
     headers.Authorization = `Bearer ${token}`;

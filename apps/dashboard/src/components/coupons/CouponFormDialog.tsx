@@ -1,4 +1,11 @@
 import { useEffect, useState } from "react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import {
+  clearDraftTarget,
+  clearIdempotencyKey,
+  getOrCreateDraftTarget,
+  getOrCreateIdempotencyKey,
+} from "@/lib/idempotency-store";
 import {
   Dialog,
   DialogContent,
@@ -98,6 +105,7 @@ export function CouponFormDialog({
   const isEdit = Boolean(coupon);
   const [form, setForm] = useState<FormState>(EMPTY);
   const [submitting, setSubmitting] = useState(false);
+  const { store } = useAuth();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -177,7 +185,14 @@ export function CouponFormDialog({
       if (coupon) {
         await updateCoupon(coupon.id, body);
       } else {
-        await createCoupon(body);
+        const storeId = store?.id ?? "";
+        // Create-without-server-target: a persisted local draft id keeps the key
+        // stable across reload; both are cleared on success (F-P1-19).
+        const draft = getOrCreateDraftTarget(storeId, "coupon_create");
+        const key = getOrCreateIdempotencyKey(storeId, "coupon_create", draft);
+        await createCoupon({ ...body, idempotencyKey: key });
+        clearIdempotencyKey(storeId, "coupon_create", draft);
+        clearDraftTarget(storeId, "coupon_create");
       }
       onSaved();
       onOpenChange(false);

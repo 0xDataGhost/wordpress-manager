@@ -115,6 +115,7 @@ export async function replyToReview(
   id: string,
   reply: string,
   userId: string,
+  idempotencyKey?: string,
 ): Promise<{ wpCommentId: number }> {
   const review = await requireLinkedReview(storeId, id);
   const command = await runWpCommandOrThrow({
@@ -123,6 +124,8 @@ export async function replyToReview(
     action: "reply",
     targetWpId: review.wpReviewId,
     payload: { reply },
+    // F-P1-19: reuse the command row on a re-submit of the same reply.
+    idempotencyKey,
     createdBy: userId,
   });
   const data = command.result as { wpCommentId?: unknown } | null;

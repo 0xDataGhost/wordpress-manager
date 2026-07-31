@@ -55,6 +55,10 @@ export const addOrderWpNoteSchema = z.object({
   note: z.string().trim().min(1).max(2000),
   // True = customer-facing note (WooCommerce may email it); false = private.
   customerNote: z.boolean().default(false),
+  // F-P1-19: a stable, client-generated key so a re-submit of the SAME note
+  // (after a transient 503 that is auto-recovering) reuses the command row
+  // instead of adding the note twice. Optional (older clients still work).
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 /**
@@ -77,13 +81,13 @@ export const createOrderRefundSchema = z.object({
   reason: z.string().trim().max(500).optional(),
   refundPayment: z.boolean().default(false),
   restockItems: z.boolean().default(false),
-  // Money-safety (Phase 32 audit fix): a stable, client-generated key that
-  // survives retries of the SAME logical refund (a re-submitted request after
-  // a timeout/dropped response). The connector keys its WooCommerce refund on
-  // this before any gateway call, so a retry finds the existing refund instead
-  // of moving money twice. Absent (older client) → the server mints one, which
-  // still prevents concurrent double-submits via the DB in-flight guard.
-  idempotencyKey: z.string().uuid().optional(),
+  // Money-safety (Phase 32) + F-P1-19: a stable, client-generated key that
+  // survives retries of the SAME logical refund (a re-submitted request after a
+  // timeout/dropped response). The connector keys its WooCommerce refund on this
+  // before any gateway call, so a retry finds the existing refund instead of
+  // moving money twice. Now **required** (SA6-03) so a client can never omit it
+  // and fall back to a fresh-UUID that would let a duplicate resubmit through.
+  idempotencyKey: z.string().uuid(),
 });
 
 export type ListOrdersQuery = z.infer<typeof listOrdersQuerySchema>;

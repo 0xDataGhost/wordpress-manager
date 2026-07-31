@@ -9,6 +9,11 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { useAuth } from "@/components/auth/AuthProvider";
+import {
+  clearIdempotencyKey,
+  getOrCreateIdempotencyKey,
+} from "@/lib/idempotency-store";
 import { replyReview, type ReviewDto } from "@/lib/reviews-api";
 
 interface ReviewReplyDialogProps {
@@ -29,6 +34,7 @@ export function ReviewReplyDialog({
   onOpenChange,
   onReplied,
 }: ReviewReplyDialogProps) {
+  const { store } = useAuth();
   const [reply, setReply] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,7 +53,10 @@ export function ReviewReplyDialog({
     setSubmitting(true);
     setError(null);
     try {
-      await replyReview(review.id, reply.trim());
+      const storeId = store?.id ?? "";
+      const key = getOrCreateIdempotencyKey(storeId, "review_reply", review.id);
+      await replyReview(review.id, reply.trim(), key);
+      clearIdempotencyKey(storeId, "review_reply", review.id);
       onReplied();
       onOpenChange(false);
     } catch (err) {

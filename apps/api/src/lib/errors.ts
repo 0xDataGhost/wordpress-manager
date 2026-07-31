@@ -5,6 +5,7 @@ export type ErrorCode =
   | "FORBIDDEN"
   | "NOT_FOUND"
   | "CONFLICT"
+  | "IDEMPOTENCY_KEY_REUSE"
   | "RATE_LIMITED"
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
@@ -63,6 +64,19 @@ export class NotFoundError extends AppError {
 export class ConflictError extends AppError {
   constructor(message = "Resource conflict", details?: unknown) {
     super(message, { statusCode: 409, code: "CONFLICT", details });
+  }
+}
+
+/**
+ * Same idempotency key presented with a DIFFERENT request fingerprint (F-P1-19).
+ * A typed 409 distinct from a plain compare-and-set conflict: the client reused a
+ * key for a different logical action, which must never silently execute.
+ */
+export class IdempotencyKeyReuseError extends AppError {
+  constructor(
+    message = "This idempotency key was already used for a different request.",
+  ) {
+    super(message, { statusCode: 409, code: "IDEMPOTENCY_KEY_REUSE" });
   }
 }
 

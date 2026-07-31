@@ -20,6 +20,9 @@ export const moderateReviewSchema = z.object({
 /** Store reply to a review (posted as a threaded comment in WordPress). */
 export const replyReviewSchema = z.object({
   reply: z.string().trim().min(1).max(2000),
+  // F-P1-19: stable client key so a re-submitted reply (after a transient 503)
+  // reuses the command row instead of posting the reply twice.
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 export type ListReviewsQuery = z.infer<typeof listReviewsQuerySchema>;

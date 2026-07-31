@@ -323,6 +323,48 @@ assert_eq "e2e17_completed_at_set" "t" "$(psql_saas "select completed_at is not 
 # Idempotency held across the retries: the note was applied to WooCommerce ONCE.
 assert_eq "e2e17_no_duplicate_wc_action" "1" "$(wpphp wc.php OP=notes_contains OID="$WCORDER" NEEDLE="during outage auto-recover")"
 
+# ---- user re-submit across a reload -> exactly one action (F-P1-19) ---------
+# Proves the client-supplied-key contract end-to-end: a re-submit with the SAME
+# key (which the dashboard's sessionStorage store keeps across a reload) reuses
+# the command row; a submit with a NEW key creates a genuinely second action.
+echo "### FLOW GROUP: user re-submit across reload -> exactly one action (F-P1-19)"
+NEEDLE="resubmit-reload-$(python3 -c 'import uuid;print(uuid.uuid4().hex[:8])')"
+KEYA="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+NOTE_JSON_A="{\"note\":\"$NEEDLE\",\"customerNote\":false,\"idempotencyKey\":\"$KEYA\"}"
+docker stop "$WPC" >/dev/null 2>&1
+# (1) Stop WordPress, (2) submit a non-idempotent create with client key KEYA.
+RESP="$(curl -s -w $'\n%{http_code}' -X POST "$SAAS/orders/$SO/wp-notes" "${AUTH[@]}" -H 'Content-Type: application/json' -d "$NOTE_JSON_A")"
+CODEA="$(printf '%s' "$RESP" | tail -1)"
+BODYA="$(printf '%s' "$RESP" | sed '$d')"
+assert_eq "e2e21_offline_create_503" "503" "$CODEA"
+# (3) Confirm it is scheduled for recovery (the 503 body drives the dashboard UX).
+assert_contains "e2e21_recovery_scheduled_in_response" '"recoveryScheduled":true' "$BODYA"
+assert_eq "e2e21_one_command_after_first_submit" "1" "$(psql_saas "select count(*) from wp_commands where idempotency_key='$KEYA';" | tr -d '[:space:]')"
+# (4) Reload the dashboard -> the sessionStorage key survives, so (5) the re-submit
+# reuses KEYA. Same key + same fingerprint must NOT create a second command.
+curl -s -o /dev/null -X POST "$SAAS/orders/$SO/wp-notes" "${AUTH[@]}" -H 'Content-Type: application/json' -d "$NOTE_JSON_A"
+assert_eq "e2e21_still_one_command_after_reload_resubmit" "1" "$(psql_saas "select count(*) from wp_commands where idempotency_key='$KEYA';" | tr -d '[:space:]')"
+# Same key + a DIFFERENT payload is rejected as a typed 409 (never a 2nd action).
+CODE_REUSE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SAAS/orders/$SO/wp-notes" "${AUTH[@]}" -H 'Content-Type: application/json' -d "{\"note\":\"$NEEDLE-CHANGED\",\"customerNote\":false,\"idempotencyKey\":\"$KEYA\"}")"
+assert_eq "e2e21_key_reuse_different_payload_409" "409" "$CODE_REUSE"
+# (6) Restart WordPress and wait for the ONE command to auto-recover.
+docker start "$WPC" >/dev/null 2>&1
+for i in $(seq 1 40); do [ "$(docker exec "$WPCLI" wp eval 'echo wp_remote_retrieve_response_code(wp_remote_get(home_url("/wp-json/saas/v1/health")));' 2>/dev/null)" = "200" ] && break; sleep 2; done
+FIN=""
+for i in $(seq 1 45); do
+  FIN="$(psql_saas "select status from wp_commands where idempotency_key='$KEYA';" | tr -d '[:space:]')"
+  [ "$FIN" = "succeeded" ] && break; sleep 2
+done
+assert_eq "e2e21_command_auto_recovered" "succeeded" "$FIN"
+# (7) Exactly ONE persisted command and exactly ONE WooCommerce action.
+assert_eq "e2e21_exactly_one_command" "1" "$(psql_saas "select count(*) from wp_commands where idempotency_key='$KEYA';" | tr -d '[:space:]')"
+assert_eq "e2e21_exactly_one_wc_action" "1" "$(wpphp wc.php OP=notes_contains OID="$WCORDER" NEEDLE="$NEEDLE")"
+# (8) The SAME action with an explicit NEW key -> a genuinely second WC action.
+KEYB="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+curl -s -o /dev/null -X POST "$SAAS/orders/$SO/wp-notes" "${AUTH[@]}" -H 'Content-Type: application/json' -d "{\"note\":\"$NEEDLE\",\"customerNote\":false,\"idempotencyKey\":\"$KEYB\"}"
+sleep 2
+assert_eq "e2e21_new_key_second_command" "1" "$(psql_saas "select count(*) from wp_commands where idempotency_key='$KEYB';" | tr -d '[:space:]')"
+assert_eq "e2e21_new_key_second_wc_action" "2" "$(wpphp wc.php OP=notes_contains OID="$WCORDER" NEEDLE="$NEEDLE")"
 
 # ============================================================================
 # ---- report ----------------------------------------------------------------

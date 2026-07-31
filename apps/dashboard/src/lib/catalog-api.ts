@@ -66,6 +66,8 @@ export interface TaxonomyTermInput {
   slug?: string;
   description?: string;
   parentWpId?: number | null;
+  /** F-P1-19: stable per-action key so a re-submitted create reuses the row. */
+  idempotencyKey?: string;
 }
 
 export interface MediaUploadInput {
@@ -111,6 +113,8 @@ export interface VariationInput {
   status?: CatalogProductStatus;
   attributes?: Record<string, string>;
   imageUrl?: string;
+  /** F-P1-19: stable per-action key so a re-submitted create reuses the row. */
+  idempotencyKey?: string;
 }
 
 export interface VariationDto {

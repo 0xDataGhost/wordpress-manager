@@ -10,16 +10,19 @@ import {
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from "../../db/schema/audit-logs";
 import {
   ConflictError,
+  IdempotencyKeyReuseError,
   NotFoundError,
   ServiceUnavailableError,
   ValidationError,
 } from "../../lib/errors";
+import { computeRequestFingerprint } from "../../lib/request-fingerprint";
 import { recordAuditLog } from "../audit-logs/audit-logs.service";
 import {
   claimCommand,
   performClaimedCommand,
   requireWritableConnection,
 } from "./wp-commands.executor";
+import { resolveCommandRoute } from "./wp-commands.routes-map";
 
 /**
  * The command outbox (Phase 25, plan3 §2.1): the SINGLE write path for every
@@ -87,9 +90,15 @@ export interface WpCommandStats {
  * Records the command (or returns the existing row when the idempotency key
  * was already used — the outbox itself is idempotent at enqueue time).
  */
-async function insertCommand(
+/**
+ * Records the command (idempotent). Exported for the F-P1-19 reuse-contract
+ * tests; the public entry point is runWpCommand. Enforces: same (store, key) +
+ * same fingerprint → the existing row; same key + different fingerprint → 409.
+ */
+export async function insertCommand(
   input: RunWpCommandInput,
   idempotencyKey: string,
+  fingerprint: string,
 ): Promise<WpCommandRow> {
   const [inserted] = await db
     .insert(wpCommands)
@@ -100,6 +109,7 @@ async function insertCommand(
       action: input.action,
       targetWpId: input.targetWpId ?? null,
       payload: input.payload ?? null,
+      requestFingerprint: fingerprint,
       expectedVersion: input.expectedVersion ?? null,
       status: "pending",
       createdBy: input.createdBy ?? null,
@@ -110,8 +120,10 @@ async function insertCommand(
     .returning();
   if (inserted) return inserted;
 
-  // The (store, idempotency_key) already exists; return the recorded command
-  // (enqueue is idempotent — a replay never creates a second row).
+  // The (store, idempotency_key) already exists. Enforce the reuse contract
+  // (F-P1-19): a SAME-fingerprint replay returns the existing command (idempotent,
+  // never re-created); a DIFFERENT fingerprint is a key reused for a different
+  // request → a typed 409, so it can never silently execute a second action.
   const [existing] = await db
     .select()
     .from(wpCommands)
@@ -124,6 +136,12 @@ async function insertCommand(
     .limit(1);
   if (!existing) {
     throw new Error("Failed to record WordPress command");
+  }
+  if (
+    existing.requestFingerprint !== null &&
+    existing.requestFingerprint !== fingerprint
+  ) {
+    throw new IdempotencyKeyReuseError();
   }
   return existing;
 }
@@ -141,7 +159,26 @@ export async function runWpCommand(
   const connection = await requireWritableConnection(input.storeId);
   const idempotencyKey = input.idempotencyKey ?? randomUUID();
 
-  const row = await insertCommand(input, idempotencyKey);
+  // Canonical request fingerprint (F-P1-19): store-scoped intent, excluding the
+  // key/command-id/timestamps/secrets. `storeId` is the authenticated scope from
+  // the caller — never client-supplied. Same key + same fingerprint is an
+  // idempotent replay; same key + different fingerprint is rejected (409).
+  const route = resolveCommandRoute(input.domain, input.action, {
+    targetWpId: input.targetWpId ?? null,
+    payload: input.payload,
+  });
+  const fingerprint = computeRequestFingerprint({
+    storeId: input.storeId,
+    domain: input.domain,
+    action: input.action,
+    targetWpId: input.targetWpId ?? null,
+    expectedVersion: input.expectedVersion ?? null,
+    method: route.method,
+    path: route.path,
+    payload: input.payload,
+  });
+
+  const row = await insertCommand(input, idempotencyKey, fingerprint);
 
   // Enqueue-level idempotency: an already-terminal command is never re-run.
   if (row.status === "succeeded" || row.status === "conflict") return row;
@@ -171,11 +208,18 @@ export async function runWpCommandOrThrow(
       "WordPress has a newer version of this entity. Refresh and try again.",
     );
   }
-  // A transient delivery failure: the row is recorded `failed` with an automatic
-  // retry scheduled (the background worker recovers it). The caller still gets
-  // the same 503 it always did.
+  // A transient failure scheduled for automatic recovery: surface the recovery
+  // state (command id + next attempt) so the dashboard can render "retry
+  // scheduled" and disable resubmission (F-P1-19). The details carry NO payload,
+  // fingerprint, idempotency key, or secrets — only display-safe status fields.
   throw new ServiceUnavailableError(
     `Failed to deliver the change to WooCommerce: ${row.lastError ?? "unknown error"}`,
+    {
+      commandId: row.id,
+      status: row.status,
+      recoveryScheduled: row.status === "failed" && row.nextAttemptAt !== null,
+      nextAttemptAt: row.nextAttemptAt,
+    },
   );
 }
 

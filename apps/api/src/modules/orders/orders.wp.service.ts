@@ -249,6 +249,8 @@ export async function addOrderWpNote(
     action: "add_note",
     targetWpId: order.wpOrderId,
     payload: { note: input.note, customerNote: input.customerNote },
+    // F-P1-19: reuse the command row on a re-submit of the same note.
+    idempotencyKey: input.idempotencyKey,
     createdBy: userId,
   });
   const parsed = noteCreatedSchema.safeParse(command.result);

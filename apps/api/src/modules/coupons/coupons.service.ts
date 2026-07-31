@@ -226,6 +226,8 @@ export async function createCoupon(
     domain: "coupon",
     action: "create",
     payload: toCouponPayload(input),
+    // F-P1-19: reuse the command row on a re-submit of the same coupon-create.
+    idempotencyKey: input.idempotencyKey,
     createdBy: userId,
   });
   const result = parseCouponResult(command.result);

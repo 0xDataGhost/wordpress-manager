@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { successResponse } from "../../lib/api-response";
 import { NotFoundError } from "../../lib/errors";
+import { readIdempotencyKeyHeader } from "../../lib/idempotency-header";
 import { getAuth } from "../../middleware/authenticate";
 import { getConnector } from "../../middleware/authenticate-connector";
 import { AUDIT_ACTIONS, AUDIT_ENTITY_TYPES } from "../../db/schema/audit-logs";
@@ -131,7 +132,12 @@ export async function publishProductHandler(
 ): Promise<void> {
   const { storeId, userId } = getAuth(req);
   const { id } = req.params as ProductParams;
-  const result = await publishProductToWp(storeId, id, userId);
+  const result = await publishProductToWp(
+    storeId,
+    id,
+    userId,
+    readIdempotencyKeyHeader(req),
+  );
 
   res.status(200).json(
     successResponse(

@@ -14,6 +14,12 @@ export interface WpCommandDto {
   attempts: number;
   lastError: string | null;
   expectedVersion: string | null;
+  /** When set, a failed command has an AUTOMATIC retry scheduled at/after this
+   *  time (F-P1-19) — the Command Center shows "recovery scheduled" so an
+   *  operator/user knows not to re-submit and create a duplicate. */
+  nextAttemptAt: Date | null;
+  /** Convenience flag: the command failed but is awaiting an automatic retry. */
+  recoveryScheduled: boolean;
   createdBy: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -30,6 +36,8 @@ export function toWpCommandDto(row: WpCommandRow): WpCommandDto {
     attempts: row.attempts,
     lastError: row.lastError,
     expectedVersion: row.expectedVersion,
+    nextAttemptAt: row.nextAttemptAt,
+    recoveryScheduled: row.status === "failed" && row.nextAttemptAt !== null,
     createdBy: row.createdBy,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,

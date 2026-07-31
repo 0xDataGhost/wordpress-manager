@@ -62,18 +62,19 @@ test("createOrderRefundSchema keeps the money-movement flag explicit", () => {
   assert.equal(parsed.reason, "منتج معيب");
 });
 
-test("createOrderRefundSchema accepts an optional idempotency key (uuid)", () => {
-  const parsed = createOrderRefundSchema.parse({
-    amount: "10.00",
-    idempotencyKey: "0b0e8f6a-1111-4222-8333-444455556666",
-  });
-  assert.equal(parsed.idempotencyKey, "0b0e8f6a-1111-4222-8333-444455556666");
+test("createOrderRefundSchema now REQUIRES a uuid idempotency key (F-P1-19)", () => {
+  const parsed = createOrderRefundSchema.parse({ amount: "10.00", idempotencyKey: KEY });
+  assert.equal(parsed.idempotencyKey, KEY);
   // A non-uuid key is rejected — the money-safety key must be well-formed.
   assert.equal(
     createOrderRefundSchema.safeParse({ amount: "10.00", idempotencyKey: "nope" })
       .success,
     false,
   );
-  // Absent is allowed (server mints one).
-  assert.equal(createOrderRefundSchema.parse({ amount: "10.00" }).idempotencyKey, undefined);
+  // Absent is now REJECTED (was optional; SA6-03 / F-P1-19) — a client can no
+  // longer omit the key and fall back to a duplicate-prone fresh UUID.
+  assert.equal(
+    createOrderRefundSchema.safeParse({ amount: "10.00" }).success,
+    false,
+  );
 });

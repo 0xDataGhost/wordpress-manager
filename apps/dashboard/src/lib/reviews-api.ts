@@ -94,12 +94,14 @@ export async function moderateReview(
 export async function replyReview(
   id: string,
   reply: string,
+  idempotencyKey?: string,
 ): Promise<ReviewReplyResult> {
   return apiRequest<ReviewReplyResult>(
     `/reviews/${encodeURIComponent(id)}/reply`,
     {
       method: "POST",
-      body: { reply },
+      // F-P1-19: stable per-action key so a re-submit reuses the command row.
+      body: { reply, idempotencyKey },
     },
   );
 }

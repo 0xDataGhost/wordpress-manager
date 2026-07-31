@@ -25,6 +25,10 @@ import { LoadingState } from "@/components/shared/LoadingState";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { useAuth } from "@/components/auth/AuthProvider";
 import {
+  clearIdempotencyKey,
+  getOrCreateIdempotencyKey,
+} from "@/lib/idempotency-store";
+import {
   createOrderRefund,
   listOrderRefunds,
   type OrderDto,
@@ -67,7 +71,7 @@ export function OrderRefundsCard({
   currency,
   onOrderUpdated,
 }: OrderRefundsCardProps) {
-  const { hasPermission } = useAuth();
+  const { hasPermission, store } = useAuth();
   const canRefund = hasPermission("orders.refund");
   const canRefundPayment = hasPermission("orders.refund_payment");
 
@@ -85,7 +89,6 @@ export function OrderRefundsCard({
   // Stable per-attempt idempotency key: generated once when the dialog opens so
   // a retry of the SAME refund (e.g. after a timeout) reuses it and the backend
   // never moves money twice (Phase 32 money-safety).
-  const [idempotencyKey, setIdempotencyKey] = useState("");
 
   const remainingCents = remainingRefundableCents(orderTotal, totalRefunded);
   const remaining = remainingCents / 100; // display value only; the guard uses cents
@@ -114,7 +117,6 @@ export function OrderRefundsCard({
     setRefundPayment(false);
     setDialogError(null);
     setSubmitting(false);
-    setIdempotencyKey(crypto.randomUUID());
     setDialogOpen(true);
   }
 
@@ -138,6 +140,14 @@ export function OrderRefundsCard({
     }
     setSubmitting(true);
     setDialogError(null);
+    // F-P1-19: reload/retry-stable refund key scoped by the order; cleared on
+    // terminal success so a genuinely new refund gets a fresh key.
+    const storeId = store?.id ?? "";
+    const idempotencyKey = getOrCreateIdempotencyKey(
+      storeId,
+      "order_refund",
+      orderId,
+    );
     try {
       const trimmedReason = reason.trim();
       const result = await createOrderRefund(orderId, {
@@ -147,6 +157,7 @@ export function OrderRefundsCard({
         restockItems,
         idempotencyKey,
       });
+      clearIdempotencyKey(storeId, "order_refund", orderId);
       setDialogOpen(false);
       onOrderUpdated(result.order);
       await load();

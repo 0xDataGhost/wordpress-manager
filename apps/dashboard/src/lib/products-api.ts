@@ -115,8 +115,13 @@ export async function archiveProduct(id: string): Promise<ProductDto> {
   return apiRequest<ProductDto>(`/products/${id}`, { method: "DELETE" });
 }
 
-export async function publishProduct(id: string): Promise<PublishResult> {
+export async function publishProduct(
+  id: string,
+  idempotencyKey?: string,
+): Promise<PublishResult> {
   return apiRequest<PublishResult>(`/products/${id}/publish`, {
     method: "POST",
+    // F-P1-19: stable key so a re-clicked publish reuses the command row.
+    headers: idempotencyKey ? { "Idempotency-Key": idempotencyKey } : undefined,
   });
 }

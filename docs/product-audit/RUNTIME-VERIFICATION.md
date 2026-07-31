@@ -66,7 +66,7 @@ npm --prefix apps/api run test:e2e:woocommerce   # from repo root
 
 It builds the isolated Docker stack (unique project/container/volume/network names, all secrets generated at runtime — **none committed**), refuses to run if any `wpm-woo-e2e-*` container or its ports already exist (never touches existing containers/DBs/volumes/ports), runs every RV-15 flow **plus explicit negative-path HMAC tests in both directions**, writes `report.json`/`report.txt`, and **always tears down via a trap** — verified to leave `containers=0 volumes=0 networks=0`. It is **fail-closed**: any assertion failure yields a non-zero exit. Wired into CI (`.github/workflows/e2e-woocommerce.yml`) on connector/API PRs, nightly, and manual dispatch — **not** the per-commit unit run.
 
-**Latest run: 42/42 PASS · 0 fail · 0 skip · `hmacVerdict = ENFORCED_AND_NEGATIVE_TESTED`.**
+**Latest run: 56/56 PASS · 0 fail · 0 skip · `hmacVerdict = ENFORCED_AND_NEGATIVE_TESTED`** (42 → 46 when E2E-17 gained automatic worker recovery — RV-17; → 56 when **E2E-21** added the F-P1-19 reload-resubmit scenario — RV-19).
 
 HMAC signature verification is **enforced and negative-tested**, not merely happy-path-observed:
 
@@ -76,6 +76,38 @@ HMAC signature verification is **enforced and negative-tested**, not merely happ
 | **WP→SaaS** (SaaS rejects) | accepted **200** | **401** | **401** | **401** | **401** |
 
 **Replay:** a valid request replayed **within** the 300s window is accepted at the signature layer **by design** — the signature is a bounded-freshness check, **not** single-use replay prevention; duplicate *side-effects* are stopped by the idempotency layer (E2E-20), asserted separately. A successful signed happy-path request alone is **not** treated as proof of enforcement.
+
+### RV-17 — Background worker + automatic SaaS→WP command recovery (F-P1-16) → **RUNTIME_VERIFIED** ✅
+
+A real background worker (`apps/api/src/worker.ts`, run with `npm --prefix apps/api run worker`) now executes and **automatically retries** SaaS→WordPress commands, with a scheduled recovery **sweeper** — so a temporary WordPress/network failure recovers on its own instead of waiting for a manual Command Center retry. Execution keeps the synchronous first attempt (happy-path callers unchanged); a **transient** failure (network/timeout/408/429/502/503/504) schedules an automatic retry with bounded exponential backoff + jitter and a max-attempt ceiling. An **atomic DB claim** guarantees no two workers run the same command; the sweeper (a BullMQ **Job Scheduler**) re-enqueues due retries and stale in-flight commands. HMAC/idempotency/echo/CAS and the refund in-flight guard are preserved via the shared executor. Migration `0027` adds `next_attempt_at` + recovery indexes.
+
+**Static/unit/integration gates:** `npm run typecheck` clean, `eslint` clean on the changed files, **`npm test` → 435/435, 0 fail** (was 414; +21 new tests: retry classifier, atomic claim/concurrency, stale recovery, sweeper, refund guards).
+
+**E2E-17 (live, in the harness with a worker container) — automatic recovery, no duplicate action:**
+| Step | Result |
+|------|--------|
+| Worker container running | **yes** |
+| WordPress stopped, operator submits an order-note command | inline attempt fails → **HTTP 503** (unchanged operator experience) |
+| Command state right after | **`failed`**, `next_attempt_at` **set** (automatic retry scheduled) |
+| WordPress restarted, **no manual retry issued** | worker auto-retries in the background |
+| Final command state | **`succeeded`** — recovered automatically |
+| Attempts | **increased** (it genuinely retried) |
+| WooCommerce note | applied **exactly once** (idempotency held across retries of THIS command — **no duplicate action**) |
+
+**Scope of "no duplicate action":** E2E-17 proves idempotency across retries of a **single** command row. The separate **user re-submit** path (a second command with a fresh key) was finding **F-P1-19** — **now ✅ FIXED (2026-07-29):** every non-idempotent create carries a **client-supplied idempotency key** (body, or `Idempotency-Key` header for the body-less publish), so a re-submit reuses the command row; the refund key is required; and the Command Center DTO surfaces `recoveryScheduled`. Verified by 444/444 API tests + the E2E.
+
+**Money-safety note (F-P1-18) — ✅ FIXED 2026-07-29 (see RV-18):** the closure re-trace found the refund amount **originated** as a JS `number` (pre-existing). It is now an **exact decimal string end-to-end** — new `lib/money.ts` (integer cents), a string boundary in `orders.schemas.ts`, integer-cents comparison in `orders.wp.service.ts` (no `Number`/`toFixed`/`+0.005` epsilon), and dashboard/E2E send strings. Verified: 441/441 API tests (incl. `lib/money.test.ts`) + E2E-15 refund green with `"10.00"`.
+
+**Verification battery re-run on the final cleaned tree (2026-07-29):** fresh migration through **`0028`** ✓ · `npm run typecheck` ✓ · **full `npm run lint` (`eslint .`) ✓, modified no files** · **`npm test` 453/453, 0 fail** (money + request-fingerprint + idempotency-reuse + header + serializer-recovery tests) · **`apps/dashboard` lint + build ✓** · **`apps/dashboard` vitest 9/9** (sessionStorage store reload/TTL/clear/no-leak + a real-DOM recovery-UX test in happy-dom) · worker boots (PostgreSQL + Redis + BullMQ deps verified) ✓ · **SIGTERM → graceful shutdown → exit 0** ✓ · **E2E 56/56 (was 46 — +10 for the E2E-21 reload-resubmit scenario), `hmacVerdict = ENFORCED_AND_NEGATIVE_TESTED`** ✓ · `git diff --check` clean ✓.
+
+**Deployment status — separated (do not conflate):**
+- **Implementation: DONE** — worker runtime + auto-retry + sweeper exist and typecheck/lint/tests pass.
+- **Runtime verification: DONE** — RV-17 / E2E-17 prove automatic recovery in the disposable stack.
+- **Production deployment: PENDING** — **no tracked deploy config starts the worker.** `.github/workflows/deploy.yml` only builds; `scripts/remote-deploy.sh` runs the migration then an external `restart-manager-api` that starts the API only; `docs/DEPLOYMENT_GUIDE.md` documents `node dist/index.js` alone. **F-P1-16 must NOT be called production-complete until a real deployment runs BOTH the API and a worker process.** (The pre-existing untracked `render.yaml` is deliberately left unmodified.)
+- **Production worker command:** build once (`npm --prefix apps/api run build`), then run the worker as its own long-lived process alongside the API: `node dist/worker.js` (or `npm --prefix apps/api run worker:start`).
+- **Required shared environment (same values as the API):** `DATABASE_URL`, `REDIS_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `CONNECTOR_ENCRYPTION_KEY` (needed to decrypt the connector key for signing), and optionally the `WP_COMMAND_*` tunables (all have safe defaults). No exposed port.
+
+**Environment note:** the E2E stack gained a `wpm-woo-e2e-worker` service (same image/source/env as the API, no exposed ports) that waits for the API's migrations then runs `npm run worker`; fast recovery timings are set via `WP_COMMAND_*` env for a deterministic test. Root-cause fixed during verification: BullMQ rejects a `:` in a custom job id — the per-attempt job id now uses `-`. Cleanup verified **containers=0 volumes=0 networks=0**; the user's own containers were never touched.
 
 ## RV-13 / RV-14 — F-P0-01 Password reset (implemented + hardened) → **RUNTIME_VERIFIED** ✅
 

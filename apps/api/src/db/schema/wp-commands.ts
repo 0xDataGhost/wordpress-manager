@@ -80,6 +80,12 @@ export const wpCommands = pgTable(
     targetWpId: integer("target_wp_id"),
     // Normalized request body sent to the connector. Never secrets.
     payload: jsonb("payload"),
+    // Canonical request fingerprint (F-P1-19): a SHA-256 of the store scope,
+    // command type, target, route, expected version, and canonical business
+    // payload — NOT the idempotency key, command id, timestamps, or secrets. Used
+    // only to detect idempotency-key REUSE for a DIFFERENT request (→ typed 409).
+    // Never exposed by serializers or logs.
+    requestFingerprint: text("request_fingerprint"),
     // Compare-and-set token (the entity date_modified the SaaS last saw).
     expectedVersion: text("expected_version"),
     status: text("status").notNull().default("pending"),

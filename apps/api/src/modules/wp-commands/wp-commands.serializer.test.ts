@@ -16,6 +16,8 @@ function makeRow(overrides: Partial<WpCommandRow> = {}): WpCommandRow {
     status: "succeeded",
     attempts: 1,
     lastError: null,
+    nextAttemptAt: null,
+    requestFingerprint: "fp-must-not-leak-3c1f",
     result: { wpProductId: 42 },
     createdBy: null,
     createdAt: new Date("2026-07-01T10:00:00Z"),
@@ -41,9 +43,26 @@ test("toWpCommandDto never leaks the payload, result body or idempotency key", (
   assert.equal("payload" in dto, false);
   assert.equal("result" in dto, false);
   assert.equal("idempotencyKey" in dto, false);
+  assert.equal("requestFingerprint" in dto, false);
   const json = JSON.stringify(dto);
   assert.ok(!json.includes("0555"));
   assert.ok(!json.includes("idem-1"));
+  assert.ok(!json.includes("fp-must-not-leak"));
+});
+
+test("toWpCommandDto surfaces recovery state so the UI can discourage re-submits (F-P1-19)", () => {
+  const scheduled = toWpCommandDto(
+    makeRow({ status: "failed", nextAttemptAt: new Date("2026-07-01T10:05:00Z") }),
+  );
+  assert.deepEqual(scheduled.nextAttemptAt, new Date("2026-07-01T10:05:00Z"));
+  assert.equal(scheduled.recoveryScheduled, true);
+  // A failed command with NO scheduled retry (permanent) is not "recovery scheduled".
+  assert.equal(
+    toWpCommandDto(makeRow({ status: "failed", nextAttemptAt: null })).recoveryScheduled,
+    false,
+  );
+  // A succeeded command is never "recovery scheduled".
+  assert.equal(toWpCommandDto(makeRow()).recoveryScheduled, false);
 });
 
 test("toWpCommandDto carries the sanitized error of a failed command", () => {

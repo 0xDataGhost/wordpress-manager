@@ -28,6 +28,8 @@ const baseOptions: LoggerOptions = {
       "*.codeHash",
       "*.tokenHash",
       "*.code",
+      // Request fingerprint (F-P1-19) — comparison-only; never logged.
+      "*.requestFingerprint",
     ],
     censor: "[REDACTED]",
   },
