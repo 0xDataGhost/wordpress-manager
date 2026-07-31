@@ -130,6 +130,13 @@ services:
       # Required for SaaS->WP outbound signing (encrypts the stored connector key).
       CONNECTOR_ENCRYPTION_KEY: ${WPM_E2E_CONNECTOR_ENCRYPTION_KEY:?set by run.sh}
       WP_HTTP_TIMEOUT_MS: "20000"
+      # Fast, deterministic automatic-recovery timings for the E2E (F-P1-16).
+      # STALE must exceed WP_HTTP_TIMEOUT_MS.
+      WP_COMMAND_MAX_ATTEMPTS: "50"
+      WP_COMMAND_RETRY_BASE_MS: "2000"
+      WP_COMMAND_RETRY_MAX_MS: "6000"
+      WP_COMMAND_SWEEP_INTERVAL_MS: "4000"
+      WP_COMMAND_STALE_SENDING_MS: "25000"
     volumes:
       - ../../../apps/api:/app
       # Named volume shadows the host's macOS node_modules so an in-container
@@ -141,3 +148,43 @@ services:
       - "[ -x node_modules/.bin/tsx ] || npm ci --no-audit --no-fund; npm run db:migrate && npm run db:seed && npm run dev"
     ports:
       - "127.0.0.1:${WPM_E2E_API_PORT:-4391}:8080"
+
+  # Background worker (F-P1-16): executes/auto-retries SaaS->WP commands and runs
+  # the recovery sweeper. Shares the source + node_modules volume with the api;
+  # waits for the api to finish migrate+seed (health 200) before starting.
+  worker:
+    image: node:20-bookworm@sha256:8f693eaa7e0a8e71560c9a82b55fd54c2ae920a2ba5d2cde28bac7d1c01c9ba5
+    container_name: wpm-woo-e2e-worker
+    working_dir: /app
+    networks: [wpm-woo-e2e-net]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      api:
+        condition: service_started
+    environment:
+      NODE_ENV: development
+      LOG_LEVEL: warn
+      DATABASE_URL: postgresql://postgres:${WPM_E2E_PG_PASSWORD:?set by run.sh}@wpm-woo-e2e-postgres:5432/saas
+      REDIS_URL: redis://wpm-woo-e2e-redis:6379
+      JWT_ACCESS_SECRET: ${WPM_E2E_JWT_ACCESS_SECRET:?set by run.sh}
+      JWT_REFRESH_SECRET: ${WPM_E2E_JWT_REFRESH_SECRET:?set by run.sh}
+      CONNECTOR_ENCRYPTION_KEY: ${WPM_E2E_CONNECTOR_ENCRYPTION_KEY:?set by run.sh}
+      WP_HTTP_TIMEOUT_MS: "20000"
+      WP_COMMAND_MAX_ATTEMPTS: "50"
+      WP_COMMAND_RETRY_BASE_MS: "2000"
+      WP_COMMAND_RETRY_MAX_MS: "6000"
+      WP_COMMAND_SWEEP_INTERVAL_MS: "4000"
+      WP_COMMAND_STALE_SENDING_MS: "25000"
+    volumes:
+      - ../../../apps/api:/app
+      - wpm-woo-e2e-api-modules:/app/node_modules
+    command:
+      - bash
+      - -lc
+      - |
+        until [ -x node_modules/.bin/tsx ]; do echo "worker: waiting for node_modules"; sleep 3; done
+        until node -e "require('http').get('http://wpm-woo-e2e-api:8080/health/live',r=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"; do echo "worker: waiting for api migrations"; sleep 3; done
+        npm run worker

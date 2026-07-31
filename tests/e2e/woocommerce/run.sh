@@ -24,6 +24,7 @@ cd "$HERE"
 PROJECT="wpm-woo-e2e"
 WPCLI="wpm-woo-e2e-wpcli"
 WPC="wpm-woo-e2e-wp"
+WORKERC="wpm-woo-e2e-worker"
 PGC="wpm-woo-e2e-postgres"
 SAAS_HOST_IN_NET="wpm-woo-e2e-api"
 export WPM_E2E_WP_PORT="${WPM_E2E_WP_PORT:-8391}"
@@ -291,18 +292,37 @@ wpphp connector-client.php OP=connect >/dev/null
 sleep 1
 assert_eq "e2e16_reconnect" "connected" "$(curl -s "$SAAS/wp/connection-status" "${AUTH[@]}" | jget "['data']['status']")"
 
-# ---- WP offline during a command + manual retry ----------------------------
-echo "### FLOW GROUP: WP offline -> failure -> manual retry"
+# ---- WP offline during a command -> AUTOMATIC recovery (no manual retry) ----
+# F-P1-16: a transient WordPress/network failure must recover on its own via the
+# background worker + sweeper, NOT sit failed until an operator clicks retry.
+echo "### FLOW GROUP: WP offline -> failure -> AUTOMATIC worker recovery"
+assert_eq "e2e17_worker_running" "true" "$(docker inspect -f '{{.State.Running}}' "$WORKERC" 2>/dev/null)"
 docker stop "$WPC" >/dev/null 2>&1
-OFF_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SAAS/orders/$SO/wp-notes" "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"note":"during outage","customerNote":false}')"
+# The synchronous first attempt still fails fast, so the operator sees a 503...
+OFF_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SAAS/orders/$SO/wp-notes" "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"note":"during outage auto-recover","customerNote":false}')"
 assert_eq "e2e17_offline_command_fails_503" "503" "$OFF_CODE"
 CMDID="$(psql_saas "select id from wp_commands where action='add_note' order by created_at desc limit 1;" | tr -d '[:space:]')"
+# ...but it is recorded failed WITH an automatic retry scheduled (next_attempt_at).
 assert_eq "e2e17_command_recorded_failed" "failed" "$(psql_saas "select status from wp_commands where id='$CMDID';" | tr -d '[:space:]')"
+assert_eq "e2e17_auto_retry_scheduled" "t" "$(psql_saas "select next_attempt_at is not null from wp_commands where id='$CMDID';" | tr -d '[:space:]')"
+ATTEMPTS_BEFORE="$(psql_saas "select attempts from wp_commands where id='$CMDID';" | tr -d '[:space:]')"
+# Bring WordPress back. Crucially: NO manual Command Center retry is issued.
 docker start "$WPC" >/dev/null 2>&1
 for i in $(seq 1 40); do [ "$(docker exec "$WPCLI" wp eval 'echo wp_remote_retrieve_response_code(wp_remote_get(home_url("/wp-json/saas/v1/health")));' 2>/dev/null)" = "200" ] && break; sleep 2; done
-RETRY_CODE="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SAAS/wp-commands/$CMDID/retry" "${AUTH[@]}")"
-assert_eq "e2e17_manual_retry_succeeds" "200" "$RETRY_CODE"
-assert_eq "e2e17_command_now_succeeded" "succeeded" "$(psql_saas "select status from wp_commands where id='$CMDID';" | tr -d '[:space:]')"
+# Poll (bounded) for the worker to AUTOMATICALLY recover the command to succeeded.
+FINAL=""
+for i in $(seq 1 45); do
+  FINAL="$(psql_saas "select status from wp_commands where id='$CMDID';" | tr -d '[:space:]')"
+  [ "$FINAL" = "succeeded" ] && break
+  sleep 2
+done
+assert_eq "e2e17_auto_recovered_without_manual_retry" "succeeded" "$FINAL"
+# Proof it genuinely retried in the background and finished cleanly.
+assert_eq "e2e17_attempts_increased" "t" "$(psql_saas "select attempts > ${ATTEMPTS_BEFORE:-0} from wp_commands where id='$CMDID';" | tr -d '[:space:]')"
+assert_eq "e2e17_completed_at_set" "t" "$(psql_saas "select completed_at is not null from wp_commands where id='$CMDID';" | tr -d '[:space:]')"
+# Idempotency held across the retries: the note was applied to WooCommerce ONCE.
+assert_eq "e2e17_no_duplicate_wc_action" "1" "$(wpphp wc.php OP=notes_contains OID="$WCORDER" NEEDLE="during outage auto-recover")"
+
 
 # ============================================================================
 # ---- report ----------------------------------------------------------------

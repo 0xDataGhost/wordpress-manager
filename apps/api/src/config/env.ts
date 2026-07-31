@@ -79,6 +79,25 @@ const envSchema = z.object({
   CONNECTOR_ENCRYPTION_KEY: optionalAes256Key,
   // Timeout for outbound HTTP calls from the SaaS to a WordPress connector.
   WP_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+  // --- Background WP-command worker + recovery (F-P1-16) ---------------------
+  // Tune the worker that executes/retries SaaS->WP commands and the sweeper that
+  // recovers stuck ones. Safe defaults so the API and the worker boot without
+  // extra config; the worker reads the SAME env as the API.
+  WP_COMMAND_QUEUE_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(5),
+  // A command failing this many attempts is marked `dead` (no more AUTOMATIC
+  // retry; an operator can still retry it from the Command Center).
+  WP_COMMAND_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(10),
+  // Bounded exponential backoff: delay = min(MAX, BASE * 2^(attempts-1)) ± JITTER.
+  WP_COMMAND_RETRY_BASE_MS: z.coerce.number().int().min(100).default(5_000),
+  WP_COMMAND_RETRY_MAX_MS: z.coerce.number().int().min(1_000).default(300_000),
+  WP_COMMAND_RETRY_JITTER_RATIO: z.coerce.number().min(0).max(1).default(0.2),
+  // How often the sweeper looks for due retries / stale in-flight commands.
+  WP_COMMAND_SWEEP_INTERVAL_MS: z.coerce.number().int().min(1_000).default(30_000),
+  // A `sending` command untouched this long is presumed crashed and re-claimed.
+  // MUST exceed WP_HTTP_TIMEOUT_MS (guarded below).
+  WP_COMMAND_STALE_SENDING_MS: z.coerce.number().int().min(5_000).default(120_000),
+  // Max commands the sweeper re-enqueues per tick.
+  WP_COMMAND_SWEEP_BATCH: z.coerce.number().int().min(1).max(1000).default(100),
   // Page size used when pulling WooCommerce data during a manual sync.
   SYNC_PAGE_SIZE: z.coerce.number().int().min(1).max(100).default(50),
   // Safety cap on pages pulled per entity in one sync run (avoids unbounded loops).
@@ -296,6 +315,14 @@ export function collectConfigErrors(
 }
 
 const configErrors = collectConfigErrors(env, isProduction);
+// The stale-sending window must exceed the outbound HTTP timeout, or the sweeper
+// could reclaim a command whose first attempt is still legitimately in flight.
+if (env.WP_COMMAND_STALE_SENDING_MS <= env.WP_HTTP_TIMEOUT_MS) {
+  configErrors.push(
+    "WP_COMMAND_STALE_SENDING_MS must be greater than WP_HTTP_TIMEOUT_MS " +
+      "(a still-in-flight command must not be treated as crashed).",
+  );
+}
 if (configErrors.length > 0) {
   console.error(
     "Invalid configuration:\n" +

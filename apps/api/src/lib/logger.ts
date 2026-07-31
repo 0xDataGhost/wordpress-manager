@@ -1,9 +1,11 @@
-import { pino } from "pino";
+import { pino, type LoggerOptions } from "pino";
 import { env, isProduction } from "../config/env";
 
-export const logger = pino({
+// Shared pino options (redaction + transport). Every process builds its logger
+// from this via createLogger(service) so connector key material, tokens, and
+// hashed fingerprints are censored identically no matter where they are logged.
+const baseOptions: LoggerOptions = {
   level: env.LOG_LEVEL,
-  base: { service: "api" },
   redact: {
     paths: [
       "req.headers.authorization",
@@ -41,6 +43,13 @@ export const logger = pino({
           },
         },
       }),
-});
+};
+
+/** Builds a logger tagged with the process name, sharing the redaction policy. */
+export function createLogger(service: string) {
+  return pino({ ...baseOptions, base: { service } });
+}
+
+export const logger = createLogger("api");
 
 export type Logger = typeof logger;
