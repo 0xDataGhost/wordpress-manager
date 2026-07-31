@@ -17,6 +17,7 @@ Goal: a running system you can operate **and** prove. Ordered strictly by depend
 | 0.4 | **Disposable live WooCommerce E2E environment** + connector install | P0 | `plugins/wordpress-connector/*`, E2E infra | Ops | parallel to 0.1–0.3 | A throwaway Woo store CI/dev can connect to on demand | M |
 | 0.5 | **Core round-trip verification harness** (key SaaS↔WP flows) | P0 | E2E suite, `RUNTIME-VERIFICATION.md#TC-2..N` | Verify | 0.1, 0.4 | Publish, status change, partial+gateway refund, and a webhook ingest proven green on the live store | L |
 | 0.6 | Top-level ErrorBoundary (F-P1-14) — parallel quick win | P1 | `apps/dashboard/src/App.tsx`, new `ErrorBoundary.tsx` | Dash | — | A render error shows a recoverable fallback, not a white screen | S |
+| 0.7 | **Refund money-safety hardening** (F-P1-18) — ✅ **DONE (2026-07-29)** | P1 | `lib/money.ts` (new), `orders/orders.schemas.ts`, `orders.wp.service.ts`, dashboard refund form | API+Dash | — | ✅ Refund `amount` is a validated decimal **string** end-to-end; integer-cents comparison; **no `Number`/`toFixed`/float epsilon** (RV-18; 441/441 tests + E2E-15). | M |
 
 **Exit:** the app boots reliably with a **worker + scheduler**, recovers from crashes, and a **live store + a passing round-trip harness** exist — so every later phase can be *validated*, not merely written. Password reset and email (Phase 1) are deliberately sequenced **after** this infra, per the dependency ranking below.
 

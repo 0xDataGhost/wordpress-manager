@@ -13,6 +13,11 @@ import {
   ServiceUnavailableError,
   ValidationError,
 } from "../../lib/errors";
+import {
+  centsToMoneyString,
+  normalizeMoney,
+  parseMoneyToCents,
+} from "../../lib/money";
 import { getConnectionByStoreId } from "../connections/connections.service";
 import { wpRequest } from "../connections/wp-client";
 import { runWpCommandOrThrow } from "../wp-commands/wp-commands.service";
@@ -100,10 +105,12 @@ async function requireLinkedOrder(
   return row as OrderRow & { wpOrderId: number };
 }
 
+/**
+ * Canonicalizes an amount from the connector response to a 2-dp decimal string,
+ * float-free (F-P1-18). See lib/money.normalizeMoney.
+ */
 function toMoneyString(value: string | number | undefined): string | null {
-  if (value === undefined) return null;
-  const num = typeof value === "number" ? value : Number(value);
-  return Number.isFinite(num) ? num.toFixed(2) : null;
+  return normalizeMoney(value);
 }
 
 /**
@@ -275,11 +282,18 @@ export async function createOrderRefundInWp(
 ): Promise<CreateRefundResult> {
   const order = await requireLinkedOrder(storeId, orderId);
 
-  const remaining =
-    Number(order.total) - Number(order.totalRefunded ?? "0");
-  if (input.amount > remaining + 0.005) {
+  // Money-safety (F-P1-18): compare in EXACT integer cents — never JS floats, no
+  // `Number()`/`toFixed`, and no `+0.005` epsilon. order.total / totalRefunded are
+  // Postgres numeric(12,2) → exact decimal strings; input.amount is a decimal
+  // string validated by the schema.
+  const remainingCents =
+    parseMoneyToCents(order.total) -
+    parseMoneyToCents(order.totalRefunded ?? "0");
+  const amountCents = parseMoneyToCents(input.amount);
+  if (amountCents > remainingCents) {
+    const remainingStr = centsToMoneyString(Math.max(0, remainingCents));
     throw new ValidationError(
-      `Refund amount exceeds the remaining refundable amount (${remaining.toFixed(2)} ${order.currency}).`,
+      `Refund amount exceeds the remaining refundable amount (${remainingStr} ${order.currency}).`,
     );
   }
 
@@ -319,7 +333,8 @@ export async function createOrderRefundInWp(
       idempotencyKey: input.idempotencyKey,
       targetWpId: order.wpOrderId,
       payload: {
-        amount: input.amount.toFixed(2),
+        // Canonical 2-dp decimal string derived from exact cents (no float).
+        amount: centsToMoneyString(amountCents),
         reason: input.reason ?? "",
         refundPayment: input.refundPayment,
         restockItems: input.restockItems,
@@ -371,7 +386,7 @@ export async function createOrderRefundInWp(
         storeId,
         orderId,
         wpRefundId: data.wpRefundId,
-        amount: toMoneyString(data.amount) ?? input.amount.toFixed(2),
+        amount: toMoneyString(data.amount) ?? centsToMoneyString(amountCents),
         currency: order.currency,
         reason: data.reason ?? input.reason ?? null,
         refundedPayment: data.refundedPayment,

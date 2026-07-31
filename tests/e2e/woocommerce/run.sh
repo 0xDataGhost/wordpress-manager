@@ -213,7 +213,8 @@ assert_contains "e2e14_coupon_update_wc_to_saas" "15" "$(curl -s "$SAAS/coupons/
 
 # ---- refund (record-only, no gateway) --------------------------------------
 echo "### FLOW GROUP: safe record-only refund"
-curl -s -X POST "$SAAS/orders/$SO/refunds" "${AUTH[@]}" -H 'Content-Type: application/json' -d '{"amount":10,"reason":"E2E test","restockItems":true}' >/dev/null
+RKEY="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+curl -s -X POST "$SAAS/orders/$SO/refunds" "${AUTH[@]}" -H 'Content-Type: application/json' -d "{\"amount\":\"10.00\",\"reason\":\"E2E test\",\"restockItems\":true,\"idempotencyKey\":\"$RKEY\"}" >/dev/null
 sleep 1
 assert_contains "e2e15_refund_record_only" "refunded=10" "$(wpphp wc.php OP=read_order OID="$WCORDER")"
 

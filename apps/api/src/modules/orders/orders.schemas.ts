@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ORDER_STATUSES } from "../../db/schema/orders";
+import { isMoneyString, parseMoneyToCents } from "../../lib/money";
 
 const statusField = z.enum(ORDER_STATUSES);
 
@@ -64,7 +65,15 @@ export const addOrderWpNoteSchema = z.object({
  * connector) against the remaining refundable amount.
  */
 export const createOrderRefundSchema = z.object({
-  amount: z.number().positive().max(99_999_999.99),
+  // Money-safety (F-P1-18): the amount is an EXACT decimal STRING (≤2 dp), never
+  // a JS number — so it never passes through floating-point. Validated for shape
+  // here and again server-side (in integer cents) against the remaining amount.
+  amount: z.string().refine((s) => {
+    // Guard parseMoneyToCents behind the shape check so it never throws mid-parse.
+    if (!isMoneyString(s)) return false;
+    const cents = parseMoneyToCents(s);
+    return cents > 0 && cents <= 9_999_999_999;
+  }, "Amount must be a positive decimal (up to 2 places) of at most 99999999.99"),
   reason: z.string().trim().max(500).optional(),
   refundPayment: z.boolean().default(false),
   restockItems: z.boolean().default(false),

@@ -30,23 +30,31 @@ test("addOrderWpNoteSchema trims, requires text and defaults customerNote", () =
   );
 });
 
-test("createOrderRefundSchema validates the amount and defaults flags", () => {
-  const parsed = createOrderRefundSchema.parse({ amount: 49.5 });
-  assert.equal(parsed.amount, 49.5);
+const KEY = "0b0e8f6a-1111-4222-8333-444455556666";
+
+test("createOrderRefundSchema takes amount as a decimal STRING (no JS float)", () => {
+  // Money-safety (F-P1-18): the amount is a decimal string, kept verbatim.
+  const parsed = createOrderRefundSchema.parse({ amount: "49.50", idempotencyKey: KEY });
+  assert.equal(parsed.amount, "49.50");
+  assert.equal(typeof parsed.amount, "string");
   assert.equal(parsed.refundPayment, false);
   assert.equal(parsed.restockItems, false);
 
-  assert.equal(createOrderRefundSchema.safeParse({ amount: 0 }).success, false);
-  assert.equal(
-    createOrderRefundSchema.safeParse({ amount: -5 }).success,
-    false,
-  );
+  // A JS number is now rejected — amounts must never enter as floats.
+  assert.equal(createOrderRefundSchema.safeParse({ amount: 49.5 }).success, false);
+  // Zero / negative / >2dp / malformed are rejected.
+  assert.equal(createOrderRefundSchema.safeParse({ amount: "0" }).success, false);
+  assert.equal(createOrderRefundSchema.safeParse({ amount: "0.00" }).success, false);
+  assert.equal(createOrderRefundSchema.safeParse({ amount: "-5" }).success, false);
+  assert.equal(createOrderRefundSchema.safeParse({ amount: "10.999" }).success, false);
+  assert.equal(createOrderRefundSchema.safeParse({ amount: "abc" }).success, false);
   assert.equal(createOrderRefundSchema.safeParse({}).success, false);
 });
 
 test("createOrderRefundSchema keeps the money-movement flag explicit", () => {
   const parsed = createOrderRefundSchema.parse({
-    amount: 10,
+    amount: "10.00",
+    idempotencyKey: KEY,
     refundPayment: true,
     reason: "منتج معيب",
   });
@@ -56,16 +64,16 @@ test("createOrderRefundSchema keeps the money-movement flag explicit", () => {
 
 test("createOrderRefundSchema accepts an optional idempotency key (uuid)", () => {
   const parsed = createOrderRefundSchema.parse({
-    amount: 10,
+    amount: "10.00",
     idempotencyKey: "0b0e8f6a-1111-4222-8333-444455556666",
   });
   assert.equal(parsed.idempotencyKey, "0b0e8f6a-1111-4222-8333-444455556666");
   // A non-uuid key is rejected — the money-safety key must be well-formed.
   assert.equal(
-    createOrderRefundSchema.safeParse({ amount: 10, idempotencyKey: "nope" })
+    createOrderRefundSchema.safeParse({ amount: "10.00", idempotencyKey: "nope" })
       .success,
     false,
   );
   // Absent is allowed (server mints one).
-  assert.equal(createOrderRefundSchema.parse({ amount: 10 }).idempotencyKey, undefined);
+  assert.equal(createOrderRefundSchema.parse({ amount: "10.00" }).idempotencyKey, undefined);
 });
