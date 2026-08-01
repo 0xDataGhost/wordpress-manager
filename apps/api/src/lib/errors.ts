@@ -8,6 +8,7 @@ export type ErrorCode =
   | "IDEMPOTENCY_KEY_REUSE"
   | "RATE_LIMITED"
   | "PASSWORD_RESET_EMAIL_DISABLED"
+  | "SYNC_PAGE_LIMIT_EXCEEDED"
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
 
@@ -93,6 +94,26 @@ export class RateLimitError extends AppError {
 export class ServiceUnavailableError extends AppError {
   constructor(message = "Service temporarily unavailable", details?: unknown) {
     super(message, { statusCode: 503, code: "SERVICE_UNAVAILABLE", details });
+  }
+}
+
+export interface SyncPageLimitExceededDetails {
+  entity: "product" | "order" | "customer";
+  reportedTotalPages: number;
+  configuredLimit: number;
+}
+
+/**
+ * The connector reported more pages than this synchronous sync path can safely
+ * process. Fail closed instead of recording a partial mirror as completed.
+ */
+export class SyncPageLimitExceededError extends AppError {
+  constructor(details: SyncPageLimitExceededDetails) {
+    super("Sync exceeds the configured page limit.", {
+      statusCode: 503,
+      code: "SYNC_PAGE_LIMIT_EXCEEDED",
+      details,
+    });
   }
 }
 

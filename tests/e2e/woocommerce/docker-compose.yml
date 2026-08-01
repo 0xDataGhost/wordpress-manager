@@ -130,6 +130,11 @@ services:
       # Required for SaaS->WP outbound signing (encrypts the stored connector key).
       CONNECTOR_ENCRYPTION_KEY: ${WPM_E2E_CONNECTOR_ENCRYPTION_KEY:?set by run.sh}
       WP_HTTP_TIMEOUT_MS: "20000"
+      # Deliberately tiny so the harness can prove oversized syncs fail closed
+      # without creating 10k+ WooCommerce records. Production defaults stay
+      # unchanged (50 items x 200 pages).
+      SYNC_PAGE_SIZE: "2"
+      SYNC_MAX_PAGES: "2"
       # Fast, deterministic automatic-recovery timings for the E2E (F-P1-16).
       # STALE must exceed WP_HTTP_TIMEOUT_MS.
       WP_COMMAND_MAX_ATTEMPTS: "50"

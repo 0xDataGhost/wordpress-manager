@@ -7,6 +7,7 @@ import {
   AppError,
   ConflictError,
   ServiceUnavailableError,
+  SyncPageLimitExceededError,
 } from "../../lib/errors";
 import {
   syncJobs,
@@ -32,7 +33,8 @@ import {
 /** Single (non-"all") entities a sync can target. */
 export type SyncEntity = "product" | "order" | "customer";
 
-interface EntityConfig {
+export interface EntityConfig {
+  entity: SyncEntity;
   /** Connector read route under /wp-json/saas/v1. */
   route: string;
   itemSchema: ZodTypeAny;
@@ -44,16 +46,19 @@ interface EntityConfig {
 // Each entity knows its connector route, validation schema and upsert function.
 const ENTITY_CONFIG: Record<SyncEntity, EntityConfig> = {
   product: {
+    entity: "product",
     route: "sync/products",
     itemSchema: wooProductSchema,
     upsert: upsertProductsFromWoo,
   },
   customer: {
+    entity: "customer",
     route: "sync/customers",
     itemSchema: wooCustomerSchema,
     upsert: upsertCustomersFromWoo,
   },
   order: {
+    entity: "order",
     route: "sync/orders",
     itemSchema: wooOrderSchema,
     upsert: upsertOrdersFromWoo,
@@ -81,10 +86,11 @@ async function requireSyncableConnection(
  * Pulls one entity from the connector page by page and upserts each page in its
  * own transaction (bounded memory, idempotent). Returns the aggregate counts.
  */
-async function pullEntity(
+export async function pullEntity(
   connection: StoreConnectionRow,
   storeId: string,
   config: EntityConfig,
+  request: typeof wpRequest = wpRequest,
 ): Promise<UpsertResult> {
   const pageSchema = wooPageSchema(config.itemSchema);
   let page = 1;
@@ -92,7 +98,7 @@ async function pullEntity(
   const totals: UpsertResult = { total: 0, created: 0, updated: 0 };
 
   while (page <= totalPages && page <= env.SYNC_MAX_PAGES) {
-    const result = await wpRequest(
+    const result = await request(
       connection,
       "GET",
       `${config.route}?page=${page}&per_page=${env.SYNC_PAGE_SIZE}`,
@@ -105,6 +111,20 @@ async function pullEntity(
 
     const pageData = pageSchema.parse(result.data);
     totalPages = pageData.totalPages || 1;
+
+    // The connector reports its full page count on the first response. Check
+    // that count before upserting the page so an oversized entity is never
+    // partially mirrored and then falsely recorded as completed. Re-checking
+    // each response also prevents a growing remote result set from silently
+    // crossing the cap during the run (that later-growth case may already have
+    // committed earlier pages, so the overall job still reports failed).
+    if (totalPages > env.SYNC_MAX_PAGES) {
+      throw new SyncPageLimitExceededError({
+        entity: config.entity,
+        reportedTotalPages: totalPages,
+        configuredLimit: env.SYNC_MAX_PAGES,
+      });
+    }
 
     if (pageData.items.length > 0) {
       const upserted = await config.upsert(storeId, pageData.items as never[]);
@@ -244,6 +264,7 @@ export async function runEntitySync(
 export async function runFullSync(
   storeId: string,
   trigger: SyncTrigger,
+  dependencies: { pullEntity?: typeof pullEntity } = {},
 ): Promise<SyncJobRow> {
   const connection = await requireSyncableConnection(storeId);
   await assertNoRunningSync(storeId);
@@ -251,13 +272,10 @@ export async function runFullSync(
   const totals: UpsertResult = { total: 0, created: 0, updated: 0 };
 
   try {
+    const pull = dependencies.pullEntity ?? pullEntity;
     const order: SyncEntity[] = ["customer", "product", "order"];
     for (const entity of order) {
-      const result = await pullEntity(
-        connection,
-        storeId,
-        ENTITY_CONFIG[entity],
-      );
+      const result = await pull(connection, storeId, ENTITY_CONFIG[entity]);
       totals.total += result.total;
       totals.created += result.created;
       totals.updated += result.updated;
