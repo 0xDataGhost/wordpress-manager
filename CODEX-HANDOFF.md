@@ -131,22 +131,20 @@ Monorepo (npm workspaces). Counts below were generated from the current tree wit
 
 | Item | Value |
 |------|-------|
-| Local branch (checked out) | `main` |
-| HEAD SHA | `4a7db76dd62983c26203ff46bae00a605ec55154` (`4a7db76`) |
-| `origin/main` SHA | `ab2f729` (behind) |
-| Pushed branch | `feat/wp-command-reliability` → `4a7db76` (matches HEAD; **pushed**) |
-| Open PR | **#4** → https://github.com/0xDataGhost/wordpress-manager/pull/4 (base `main`) |
-| `origin/main..HEAD` | 5 commits (3 reliability + 2 pre-existing) — see §5 & §6 |
-| `git status --short` | 4 untracked files only (see §9/§13) |
+| Local branch (checked out) | `codex/b1-sync-page-limit` (no upstream configured) |
+| HEAD SHA | `ea80156db215aa473837ccc886b00c7d8811fcc3` (`ea80156`) |
+| B1 status | committed and verified; do not amend, squash, or expand it |
+| Current handoff worktree | dashboard coupon-edit blocker fix + regression, `RELEASE-HANDOFF.md`, and this status refresh; not committed yet |
+| Unrelated untracked file | `render.yaml` only; remains untouched |
 
-**Commits `origin/main..HEAD`:**
+**Commits `main..HEAD`:**
 
 ```
-4a7db76 fix(commands): deduplicate user retries during recovery   ← reliability
-f67a411 feat(worker): add automatic WordPress command recovery     ← reliability
-245156e fix(refunds): preserve decimal money end to end            ← reliability
-14e9330 test(e2e): add reproducible WooCommerce connector harness   ← pre-existing (main lacks it)
-e6b4e91 feat(auth): implement secure password reset                 ← pre-existing (main lacks it)
+3c378a9 fix(deps): clear API production audit gate
+6d040fd fix(dashboard): synchronize dependency lockfile
+1ab337d chore(deploy): run WordPress command worker
+122d8ca feat(auth): allow password reset email to be disabled
+ea80156 fix(sync): fail closed on oversized pulls
 ```
 
 > The three reliability commits match the candidates from the last session (`245156e`, `f67a411`, `4a7db76`) — **verified from Git**, not assumed. They are ordered by dependency: refunds → worker (migration `0027` + executor) → commands (migration `0028` + fingerprint), so migration `0027` precedes `0028` and each commit's imports resolve.
@@ -158,10 +156,10 @@ e6b4e91 feat(auth): implement secure password reset                 ← pre-exis
 | Bucket | Items |
 |--------|-------|
 | **Implemented** | worker + executor + retry classifier + sweeper; request fingerprint + 409; reload-persistent idempotency keys (7 surfaces); decimal-string refunds; password reset; the full audited product surface (catalog/orders/coupons/customers/reviews/digital/portal) |
-| **Runtime-verified (local)** | API boot + `/health` + `/health/live`; migrations from empty DB through `0028`; **API 462/462** against disposable PostgreSQL/Redis; **Dashboard 11/11**; worker boot + graceful SIGTERM (exit 0); enabled password reset via Mailpit + browser (RV-13/14); disabled reset-email gate has no lookup/token/mail side effects |
+| **Runtime-verified (local)** | API boot + `/health` + `/health/live`; migrations from empty DB through `0028`; RBAC seed; **API 462/462** against disposable PostgreSQL/Redis; **Dashboard 20/20** after the coupon regression; production dashboard registration/login via browser; worker boot + graceful SIGTERM (exit 0); enabled password reset via Mailpit + browser (RV-13/14); disabled reset-email gate has no lookup/token/mail side effects |
 | **E2E-verified (disposable WooCommerce)** | **69/69** flows incl. E2E-15 (decimal refund), E2E-17 (automatic worker recovery, no duplicate action), E2E-21 (reload-resubmit dedup + 409 + new-key second action), and E2E-22 (oversized sync fails closed on both trigger paths); HMAC `ENFORCED_AND_NEGATIVE_TESTED`; cleanup 0/0/0 |
 | **Repository deployment-ready** | ✅ **DONE** — tracked systemd API/worker units, direct service restart/state checks, migrate-once gate, rollback/install docs, automated failure tests. |
-| **Real staging / production-deployed** | **NONE of the reliability work.** No staging VPS/store exists; PR #4 is not merged; no deployment was performed. |
+| **Real staging / production-deployed** | No real staging target exists. The operator reports the preceding reliability/production-deployment phase completed successfully; it was not independently queried in this release-handoff task. B1 and the current coupon/handoff work were not deployed here. |
 | **Still unverified** | live-gateway money movement; customer/review/shipping/tax/gateway config **writes** against a real store; variations; media sideload; deletion propagation; successful large-sync completion at scale (**over-cap is now explicitly unsupported and fails closed**) |
 
 ### Latest real results [current — verified from files/commands this session]
@@ -169,7 +167,7 @@ e6b4e91 feat(auth): implement secure password reset                 ← pre-exis
 | Metric | Value | Source |
 |--------|-------|--------|
 | API tests | **462 / 462** pass, 0 fail | `npm run test` (`apps/api`) |
-| Dashboard tests | **11 / 11** pass | `npm run test` (`apps/dashboard`, vitest) |
+| Dashboard tests | **20 / 20** pass | `npm run test` (`apps/dashboard`, vitest) |
 | E2E assertions | **69 / 69** pass, 0 fail, 0 skip | `tests/e2e/woocommerce/run.sh` |
 | HMAC verdict | `ENFORCED_AND_NEGATIVE_TESTED` | E2E harness |
 | Migrations | **29** total; latest `0028_wp_command_request_fingerprint` | `apps/api/drizzle/` |
@@ -181,7 +179,7 @@ e6b4e91 feat(auth): implement secure password reset                 ← pre-exis
 | Idempotency / fingerprint | ✅ data-integrity DONE (F-P1-19 / RV-19) | fingerprint + 409 + reload-persistent keys |
 | Automatic command recovery | ✅ DONE for WP-command path (F-P1-16 / RV-17) | E2E-17 |
 
-> **Do not cite superseded counts** (380/380, 393/393, 405/405, 414/435/441/444, 42/42, 46/46). Current is **453 API · 9 Dashboard · 56 E2E**.
+> **Do not cite superseded counts** (380/380, 393/393, 405/405, 414/435/441/444, 42/42, 46/46, 453/9/56, 462/11/69, 462/12/69). Current is **462 API · 20 Dashboard · 69 E2E**.
 
 ---
 
@@ -196,11 +194,12 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 | Reusable WooCommerce E2E harness | disposable WP+WC+API+worker Docker stack, fail-closed, trap teardown | RV-15/16; 69/69 | `14e9330` + current B1 worktree | ✅ DONE | not part of per-commit unit run (CI: connector/API PRs, nightly, manual) |
 | Inbound/outbound negative HMAC tests | missing/tampered/stale/modified-body → 401 both directions | RV-16 | `14e9330` | ✅ DONE | replay within 300 s accepted by design (idempotency stops side-effects) |
 | Exact decimal-string refunds | `lib/money.ts` integer cents; string boundary; no float/epsilon | RV-18; E2E-15; API suite | `245156e` | ✅ DONE | — |
-| WordPress command worker | bootable `worker.ts`; shared executor; graceful SIGTERM | RV-17; worker boot exit 0 | `f67a411` | ✅ DONE (impl+local) | **not production-deployed** (§6) |
-| VPS worker deployment readiness | separate systemd API/worker units; worker auto-restart; shared validated env; install→migrate once→worker/API restart+state gates | `remote-deploy.test.sh`; §6; `DEPLOYMENT_GUIDE.md` | `chore(deploy): run WordPress command worker` | ✅ **REPOSITORY DONE** | real staging smoke + production installation/deploy remain PENDING |
+| WordPress command worker | bootable `worker.ts`; shared executor; graceful SIGTERM | RV-17; worker boot exit 0 | `f67a411` | ✅ DONE | production deployment reported complete by the operator; not independently queried in this task (§6) |
+| VPS worker deployment readiness | separate systemd API/worker units; worker auto-restart; shared validated env; install→migrate once→worker/API restart+state gates | `remote-deploy.test.sh`; §6; `DEPLOYMENT_GUIDE.md` | `chore(deploy): run WordPress command worker` | ✅ **REPOSITORY DONE** | production deployment reported complete by the operator; real staging smoke remains pending |
 | Retry classifier / backoff | transient (net/timeout/408/429/502/503/504) → bounded exp backoff + jitter; permanent + 409 never retried | `wp-commands.retry.test.ts` (21/21) | `f67a411` | ✅ DONE | — |
 | Stale-command sweeper | BullMQ Job Scheduler; due retries + stale in-flight re-claimed | RV-17; executor tests | `f67a411` | ✅ DONE | covers `wp_commands` only, **not** `sync_jobs` (F-P1-04) |
 | Oversized sync fail-closed guard | first parsed connector page is checked before entity upsert; over-cap returns typed `SYNC_PAGE_LIMIT_EXCEEDED`, persists `failed`, preserves prior full-sync entity counts, and does not advance `lastSyncAt` | sync service unit/integration + route-contract tests; E2E-22 (both `/sync/products` and `/wp/sync`) | current B1 worktree | ✅ DONE (B1 guard) | stores above `SYNC_MAX_PAGES` remain unsupported until resumable asynchronous sync; not large-store completion support |
+| Coupon edit spend-limit preservation | dashboard edit form hydrates existing `minimumAmount`/`maximumAmount` restrictions instead of sending `null` and clearing them | `CouponFormDialog.test.tsx`; Dashboard 20/20 | current release-handoff worktree | ✅ RELEASE BLOCKER FIXED, pending commit | other restriction-list editing remains API-only |
 | Automatic offline recovery | WP down → failed+scheduled → WP up → auto-`succeeded`, note applied once | E2E-17 | `f67a411` | ✅ DONE | — |
 | Stable operation idempotency keys | reload-persistent sessionStorage store; bounded + TTL; all 7 create surfaces; refund key required | Dashboard suite; E2E-21 | `4a7db76` | ✅ DONE (all 7) | keys are per store+operation+target/draft |
 | Canonical request fingerprints | SHA-256 via `fast-json-stable-stringify`; store-scoped; redacted/omitted | API suite; `request-fingerprint.test.ts` | `4a7db76` | ✅ DONE | — |
@@ -226,35 +225,30 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 
 | Question | Answer [current] |
 |----------|------------------|
-| Works locally? | Yes — API boots, both health endpoints, 462/462, dashboard 11/11, worker boots + graceful SIGTERM. |
+| Works locally? | Yes — production-style API boots, both health endpoints, 462/462, dashboard 20/20 plus browser registration/login, worker boots + graceful SIGTERM. |
 | Works in disposable E2E? | Yes — 69/69, HMAC enforced, cleanup 0/0/0. |
 | Repository deployment readiness? | ✅ **DONE** — tracked systemd API/worker units, migrate-once fail gate, service-state checks, install/rollback docs, executable deploy tests. |
-| Pushed? | `feat/wp-command-reliability`; **PR #4 open**. |
-| Merged? | **No.** |
+| Pushed? | Current `codex/b1-sync-page-limit` has no upstream; B1 is local at `ea80156`. |
+| Merged? | B1 and current handoff work are not on local `main` or `origin/main`. |
 | Real staging smoke? | **PENDING** — no separate staging VPS or staging store is available. Disposable E2E is not staging proof. |
-| Production-deployed? | **PENDING** — server preparation only; no merge, application deployment, migration, or supervisor cutover was performed. |
+| Production-deployed? | The operator reports the prior reliability deployment completed successfully. This task did not inspect or change production; B1 and current release-handoff changes remain undeployed. |
 
-**Production preparation [2026-08-01]:** no application deployment or
-migration occurred. A verified PostgreSQL custom backup and immutable current
-release rollback archive exist on-host and off-host. The `wordpress-manager`
-identity/directories and both reviewed systemd units are installed; units are
-enabled but inactive, and scoped restart sudoers rules are installed. The
-current API remains healthy under root PM2 and the worker remains absent. SMTP
-is intentionally deferred; the production `.env` is prepared with the disabled
-feature flag and a purpose-specific reset HMAC key, but supervisor cutover is
-still pending.
+**Production evidence boundary [2026-08-01]:** the prior deployment status is an
+operator statement, not a production query performed by this task. No push,
+merge, deployment, migration, supervisor edit, environment/secret change, or
+other production action occurred during release-candidate verification.
 
 **Verified deployment platform:** GitHub Actions builds and deploys over SSH/rsync
 to a self-managed Linux VPS under `/var/www/wordpress-manager`. A push to `main`
 automatically enters the production deployment steps. Render is not the active
 tracked platform; the local `render.yaml` remains untracked and unmodified.
 
-| Component | Repository-owned configuration | Actual runtime state |
-|-----------|--------------------------------|----------------------|
-| API | `wordpress-manager-api.service` → `node dist/index.js`; SIGTERM drain; journald + `service=api` | unit installed/enabled/inactive; current release still healthy under PM2; cutover PENDING |
-| Worker | `wordpress-manager-worker.service` → `node dist/worker.js`; no HTTP port; `Restart=on-failure`; SIGTERM drain; journald + `service=worker` | unit installed/enabled/inactive; current release has no worker artifact; PR deployment PENDING |
+| Component | Repository-owned configuration | Reported runtime status (not independently queried in this task) |
+|-----------|--------------------------------|---------------------------------------------------------------|
+| API | `wordpress-manager-api.service` → `node dist/index.js`; SIGTERM drain; journald + `service=api` | prior reliability deployment reported complete by the operator; B1 and the coupon fix remain undeployed |
+| Worker | `wordpress-manager-worker.service` → `node dist/worker.js`; no HTTP port; `Restart=on-failure`; SIGTERM drain; journald + `service=worker` | prior reliability deployment reported complete by the operator; B1 and the coupon fix remain undeployed |
 | Redis/PostgreSQL | external shared URLs from the same server-side `.env` | not provisioned by Git |
-| Migrations | `remote-deploy.sh`: install → `node -r dotenv/config dist/db/migrate.js` exactly once → restart/check worker → restart/check API | `0027`/`0028` staging/prod application PENDING |
+| Migrations | `remote-deploy.sh`: install → `node -r dotenv/config dist/db/migrate.js` exactly once → restart/check worker → restart/check API | `0027`/`0028` production application reported complete by the operator; no B1/coupon migration exists |
 
 **Fail-safe behavior:** `set -euo pipefail` stops on install or migration error;
 a failed migration restarts neither process. A worker restart/active-state failure
@@ -269,8 +263,9 @@ the same validated `DATABASE_URL`, `REDIS_URL`, JWT settings,
 API. Worker `WP_COMMAND_*` values retain validated defaults. `PORT` may be in the
 shared env but worker code never starts an HTTP listener.
 
-> Repository deployment readiness is DONE; real staging smoke and production
-> deployment remain PENDING. The disposable E2E harness is automated
+> Repository deployment readiness is DONE and the operator reports the prior
+> reliability deployment complete. Real staging smoke remains pending; B1 and
+> the coupon fix remain undeployed. The disposable E2E harness is automated
 > pre-deployment evidence only.
 
 ---
@@ -299,13 +294,13 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 
 #### TASK-A2 — Deploy the worker as a separate process
 - **Priority:** P0 · **Area:** ops/reliability
-- **Current behavior:** ✅ **REPOSITORY READINESS DONE** — explicit systemd API/worker units, worker auto-restart/SIGTERM, shared env, migrate-once gate, state checks, tests, install/rollback documentation (§6).
-- **User impact:** the deploy path is ready to run automatic recovery once the reviewed units are installed and a deployment is explicitly approved.
+- **Current behavior:** ✅ **REPOSITORY READINESS DONE; PRODUCTION DEPLOYMENT OPERATOR-REPORTED COMPLETE** — explicit systemd API/worker units, worker auto-restart/SIGTERM, shared env, migrate-once gate, state checks, tests, install/rollback documentation (§6). This task did not query production independently.
+- **User impact:** the tracked worker deploy path supports automatic command recovery; production verification remains bounded by the operator report.
 - **Evidence:** `bash scripts/remote-deploy.test.sh`; full automated suite; `docs/DEPLOYMENT_GUIDE.md`.
-- **Remaining runtime work:** real staging smoke and production installation/deployment are PENDING; no staging target currently exists.
+- **Remaining runtime work:** real staging smoke remains pending; no staging target currently exists.
 - **Migration:** `0027` then `0028` before restarts. **Env:** shared API env + `WP_COMMAND_*` defaults. **Security:** queue payload remains `{ commandId }` only.
 - **Tests:** repository gate DONE; disposable E2E evidence DONE; real staging smoke remains TASK-A4.
-- **Acceptance:** repository portion met. Runtime acceptance requires staging API + worker and automatic recovery proof.
+- **Acceptance:** repository portion met and production deployment operator-reported complete. Independent runtime acceptance still requires staging API + worker and automatic recovery proof.
 - **Dependencies:** TASK-A1. · **Complexity:** M.
 - **DoD:** worker process is part of the tracked deploy path and documented.
 - **Non-goals:** do not move webhooks/sync/fulfilment onto the worker here (that's Phase B/G).
@@ -330,7 +325,7 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 - **Non-goals:** full observability stack (Phase G).
 
 #### TASK-A5 — (verification) Confirm final verification is complete
-- **Priority:** P1 · Latest: migrations through `0028`, API 462/462 against disposable PostgreSQL/Redis, Dashboard 11/11, WooCommerce E2E 69/69 on the current B1 worktree, worker boot+SIGTERM, cleanup clean. Re-run affected checks on the merge commit. · **Complexity:** S.
+- **Priority:** P1 · Latest: migrations through `0028`, RBAC seed, API 462/462 against disposable PostgreSQL/Redis, Dashboard 20/20 plus browser registration/login, WooCommerce E2E 69/69 on the current release-candidate worktree, worker boot+SIGTERM, cleanup clean. Re-run affected checks on the final commit. · **Complexity:** S.
 
 #### TASK-A6 — Recovery-UX parity via a shared hook (non-blocking)
 - **Priority:** P2 (product follow-up; **does not block** the branch)
@@ -364,7 +359,7 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 - **P1 · Sync.** Current: reconciliation is count-only, mis-counts archived rows (phantom drift), never heals. Complexity: L. DoD: reconciliation detects and repairs divergence.
 
 #### TASK-B7 — Compare-and-set actually engaged (F-P1-12)
-- **P1 · Sync.** Current: the connector enforces CAS (E2E-18) but **no SaaS writer sends `X-Saas-Expected-Version`** → silent last-write-wins over concurrent wp-admin edits. Wire the version into SaaS write paths. Files: `apps/api/src/modules/**/*.wp.service.ts`. Complexity: M. DoD: conflicting edit yields a 409 the dashboard surfaces.
+- **P1 · Sync.** Current: the connector enforces CAS (E2E-18) and the SaaS sends mirrored versions for order-status, coupon-update, and customer-update commands. Coverage is incomplete: product publish/update, variations, taxonomies, reviews, and other writers omit `expectedVersion`, so those paths remain last-write-wins against concurrent wp-admin edits. Preserve a single-writer operating rule until every eligible update carries its mirror version. Complexity: M. DoD: all eligible writers surface a connector 409 on conflict.
 
 #### TASK-B8 — Progress + failure visibility
 - **P2 · Sync/UX.** Surface sync progress, partial/failed state, and Command-Center `failed`/`dead` counts in the dashboard. Complexity: M.
@@ -470,10 +465,10 @@ Each with the exact file(s) to respect.
 | **Succeeded/conflict commands must never replay** | `wp-commands.service.ts` (`runWpCommand` enqueue-idempotency guard) |
 | **Refunds must preserve the in-flight DB guard + connector atomic claim** | migration `0025_refund_in_flight_guard.sql`, `orders.wp.service.ts`, `class-saas-connector-orders.php` |
 | **Operation keys must survive reload but expire** (bounded + TTL) | `apps/dashboard/src/lib/idempotency-store.ts` |
-| **Successful E2E ≠ production worker deployed** | §6 |
+| **Successful E2E or an operator deployment report ≠ an independent production query** | §6 |
 | **WordPress Docker networking accommodations are test-only** (SSRF hostname passthrough + a test-only `wp_http_validate_url` allow-filter) — never ship them | `tests/e2e/woocommerce/` |
 | **Do not run whole-repo format commands** that rewrite unrelated files (`prettier --write .`); format only touched files | repo-wide |
-| **Do not touch the four pre-existing untracked files** without explicit user approval | `apps/dashboard/vercel.json`, `docs/PRODUCT_OVERVIEW.md`, `docs/product-overview.html`, `render.yaml` |
+| **Do not touch the pre-existing untracked file** without explicit user approval | `render.yaml` |
 | `storeId` is **never** client-supplied | all `*.service.ts` tenant queries |
 | Connector DB access uses `$wpdb->prepare()`; admin actions need capability + nonce | `plugins/wordpress-connector/includes/*.php` |
 
@@ -508,7 +503,7 @@ cd apps/api && npm run test            # expect 462/462
 # ── Dashboard checks (apps/dashboard) ──
 cd apps/dashboard && npm run lint
 cd apps/dashboard && npm run build
-cd apps/dashboard && npm run test      # expect 11/11 (vitest)
+cd apps/dashboard && npm run test      # expect 20/20 (vitest)
 
 # ── Worker boot + graceful shutdown (apps/api; needs DB + Redis + env) ──
 cd apps/api && npm run worker          # logs "WP command worker started"; SIGTERM → "Worker shutdown complete", exit 0
@@ -523,7 +518,7 @@ cd apps/api && npm run test:e2e:woocommerce            # expect 69/69, HMAC ENFO
 
 # ── Git cleanliness (repo root) ──
 git diff HEAD --check
-git status --short                                     # expect only the 4 untracked files
+git status --short                                     # after intended commits, expect only render.yaml
 
 # ── Docker cleanup verification (repo root) — after E2E ──
 docker ps -a --format '{{.Names}}' | grep -E 'wpm-' || echo "zero wpm-* containers"
@@ -590,24 +585,24 @@ Additional rate-limit / digital / customer-link / dashboard-cache variables exis
 
 ## 13. Recommended First Codex Task
 
-**State [current]:** reliability and repository-side deployment-readiness changes
-are on `feat/wp-command-reliability`; PR #4 is open, not merged, and nothing was
-deployed. The tracked VPS path now defines separate systemd API/worker services
-and a tested migrate-once restart gate. No real staging VPS/store exists.
+**State [current]:** B1 is committed at `ea80156` on
+`codex/b1-sync-page-limit`. Release-candidate verification found and fixed one
+dashboard-only coupon-edit release blocker; that fix and `RELEASE-HANDOFF.md`
+are pending review/commit. No real staging VPS/store exists. The operator reports
+the prior reliability deployment completed; this task made no production change.
 
-⇒ **Recommended next task when infrastructure is available: TASK-A4 — install
-the reviewed units on a non-production staging VPS and run the real-store
-automatic-recovery/SIGTERM checklist.** Do not use production as staging.
+⇒ **Recommended next task: review and commit the release-blocker fix and handoff
+documents, then run CI on the exact commits.** Do not start another backlog task
+or deploy without separate approval.
 
-- **Prerequisite:** provision a genuinely isolated staging VPS/store and operator access.
-- **Procedure:** follow `docs/DEPLOYMENT_GUIDE.md` staging checklist: migrations
-  through `0028`, API health, worker startup, WordPress outage, stable-key note,
-  one command/action, HMAC negatives, worker SIGTERM/restart, pending-work preservation.
-- **Acceptance:** transient WordPress failure recovers exactly once without a
-  manual retry and the worker exits gracefully on staging.
-- **Production:** install/review server assumptions separately; merging to
-  `main` auto-deploys, so merge only after explicit approval.
-- **Non-goals:** no product/sync backlog work and no production-as-staging shortcut.
+- **Prerequisite:** review the current diff and preserve `ea80156` unchanged.
+- **Procedure:** commit the coupon fix separately from the handoff docs, push,
+  require both configured CI workflows, and record the final SHA.
+- **Acceptance:** no unreviewed file is committed; API 462/462, Dashboard 20/20,
+  WooCommerce E2E 69/69, build/audit/migration gates green for the final commits.
+- **Production:** merging to `main` auto-deploys; merge/deploy only after the
+  backup and explicit operator approval in `RELEASE-HANDOFF.md`.
+- **Non-goals:** no product/sync backlog work, no B1 rewrite, and no production-as-staging shortcut.
 
 > Disposable WooCommerce E2E is pre-deployment evidence, not real staging proof.
 
@@ -625,7 +620,7 @@ automatic-recovery/SIGTERM checklist.** Do not use production as staging.
 8. **Update `CODEX-HANDOFF.md` after every completed task** (status tables, backlog, discrepancies).
 9. **Do not silently mark findings DONE** — cite a test/E2E/commit.
 10. **Do not modify unrelated files**; never run whole-repo format/codemod commands.
-11. **Do not touch the four pre-existing untracked files** without explicit user approval.
+11. **Do not touch the pre-existing untracked `render.yaml`** without explicit user approval.
 12. **Do not commit unless requested**; **do not push/merge/deploy** unless explicitly asked.
 13. **Stop after the requested task** — do not roll into the next backlog item.
 
@@ -647,8 +642,7 @@ Rules:
   serializers, no secret/fingerprint/key leakage, integer-cents money, queue payload = {commandId},
   HMAC model, connector prepare()/capability+nonce).
 - Use minimal diffs; do not modify unrelated files; never run whole-repo format/codemod commands.
-- Do NOT modify the four pre-existing untracked files (apps/dashboard/vercel.json,
-  docs/PRODUCT_OVERVIEW.md, docs/product-overview.html, render.yaml) without my approval.
+- Do NOT modify the pre-existing untracked `render.yaml` without my approval.
 - Run the acceptance tests listed for the task (§10). A green unit suite is not E2E proof;
   E2E is not deployment proof.
 - After finishing, update CODEX-HANDOFF.md (status + backlog + discrepancies).
