@@ -96,6 +96,17 @@ function readBoolRestriction(
   return restrictions ? restrictions[key] === true : false;
 }
 
+/** Preserve a normalized WooCommerce amount when hydrating the edit form. */
+function readAmountRestriction(
+  restrictions: Record<string, unknown> | null,
+  key: "minimumAmount" | "maximumAmount",
+): string {
+  const value = restrictions?.[key];
+  return typeof value === "string" || typeof value === "number"
+    ? String(value)
+    : "";
+}
+
 export function CouponFormDialog({
   open,
   coupon,
@@ -126,8 +137,14 @@ export function CouponFormDialog({
               coupon.usageLimitPerUser === null
                 ? ""
                 : String(coupon.usageLimitPerUser),
-            minimumAmount: "",
-            maximumAmount: "",
+            minimumAmount: readAmountRestriction(
+              coupon.restrictions,
+              "minimumAmount",
+            ),
+            maximumAmount: readAmountRestriction(
+              coupon.restrictions,
+              "maximumAmount",
+            ),
             freeShipping: coupon.freeShipping,
             individualUse: readBoolRestriction(
               coupon.restrictions,
@@ -295,9 +312,7 @@ export function CouponFormDialog({
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="coupon-usage-per-user">
-              حد الاستخدام لكل عميل
-            </Label>
+            <Label htmlFor="coupon-usage-per-user">حد الاستخدام لكل عميل</Label>
             <Input
               id="coupon-usage-per-user"
               type="number"
