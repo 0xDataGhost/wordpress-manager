@@ -7,6 +7,27 @@
 $op = getenv( 'OP' );
 
 switch ( $op ) {
+	case 'seed_products':
+		$count = max( 0, (int) getenv( 'COUNT' ) );
+		for ( $i = 1; $i <= $count; $i++ ) {
+			$product_id = wp_insert_post(
+				array(
+					'post_type'   => 'product',
+					'post_status' => 'publish',
+					'post_title'  => 'E2E Sync Limit ' . $i,
+				)
+			);
+			if ( is_wp_error( $product_id ) ) {
+				echo 'error';
+				break 2;
+			}
+			wp_set_object_terms( $product_id, 'simple', 'product_type' );
+			update_post_meta( $product_id, '_regular_price', '1.00' );
+			update_post_meta( $product_id, '_price', '1.00' );
+		}
+		echo 'seeded=' . $count;
+		break;
+
 	case 'product_update':
 		$p = wc_get_product( (int) getenv( 'WPID' ) );
 		if ( getenv( 'NAME' ) ) {

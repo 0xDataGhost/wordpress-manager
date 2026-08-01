@@ -11,7 +11,7 @@ Written 2026-08-01. Every fact below was verified against the **current reposito
 
 | # | Discrepancy | Authoritative source | Notes |
 |---|-------------|----------------------|-------|
-| D1 | `docs/product-audit/EXECUTIVE-SUMMARY.md` is dated **2026-07-28 @ `ab2f729`** and predates the reliability work — it still says "no background worker", "393/393 tests", "26 migrations", "P1 = 17". | **Current code** + this handoff. | The worker now exists (F-P1-16), the suite is **459/459**, there are **29 migrations** (through `0028`), and reset email can fail closed until SMTP is installed. Treat the audit docs' older mandatory-SMTP/count statements as historical enabled-mode evidence. |
+| D1 | `docs/product-audit/EXECUTIVE-SUMMARY.md` is dated **2026-07-28 @ `ab2f729`** and predates the reliability work — it still says "no background worker", "393/393 tests", "26 migrations", "P1 = 17". | **Current code** + this handoff. | The worker now exists (F-P1-16), the suite is **462/462**, there are **29 migrations** (through `0028`), and reset email can fail closed until SMTP is installed. Treat the audit docs' older mandatory-SMTP/count statements as historical enabled-mode evidence. |
 | D2 | `docs/PRODUCT_OVERVIEW.md` / `docs/product-overview.html` (untracked) claim **"v1.0.0 · feature-complete, pilot-ready"**. | **Audit** (`EXECUTIVE-SUMMARY.md`): verdict **ALPHA**, ~45% core complete, **not** pilot-ready; **0** WooCommerce round-trips were verified in the original audit (later closed by the repo-owned E2E harness, RV-15/16). | The overview is a product-vision document; its status line is aspirational/inflated. Do not rely on it for engineering status. |
 | D3 | `FUNCTIONAL-FINDINGS.md` still lists **F-P1-09** ("refund idempotency key is optional → double-refund window") in the P1 table. | **Current code**: `apps/api/src/modules/orders/orders.schemas.ts` now makes the refund `idempotencyKey` **required** (part of F-P1-19). | F-P1-09 is **resolved by F-P1-19**; treat it as closed. |
 | D4 | EXECUTIVE-SUMMARY top-10 says **P1 = 17**. | **FUNCTIONAL-FINDINGS.md "Counts"** (current): open **P1 = 16**. | Net of F-P1-16 done, F-P1-18/19 fixed, and two new findings from the closure re-trace. |
@@ -158,19 +158,19 @@ e6b4e91 feat(auth): implement secure password reset                 ← pre-exis
 | Bucket | Items |
 |--------|-------|
 | **Implemented** | worker + executor + retry classifier + sweeper; request fingerprint + 409; reload-persistent idempotency keys (7 surfaces); decimal-string refunds; password reset; the full audited product surface (catalog/orders/coupons/customers/reviews/digital/portal) |
-| **Runtime-verified (local)** | API boot + `/health` + `/health/live`; migrations from empty DB through `0028`; **API 459/459** against disposable PostgreSQL/Redis; **Dashboard 11/11**; worker boot + graceful SIGTERM (exit 0); enabled password reset via Mailpit + browser (RV-13/14); disabled reset-email gate has no lookup/token/mail side effects |
-| **E2E-verified (disposable WooCommerce)** | **56/56** flows incl. E2E-15 (decimal refund), E2E-17 (automatic worker recovery, no duplicate action), E2E-21 (reload-resubmit dedup + 409 + new-key second action); HMAC `ENFORCED_AND_NEGATIVE_TESTED`; cleanup 0/0/0 |
+| **Runtime-verified (local)** | API boot + `/health` + `/health/live`; migrations from empty DB through `0028`; **API 462/462** against disposable PostgreSQL/Redis; **Dashboard 11/11**; worker boot + graceful SIGTERM (exit 0); enabled password reset via Mailpit + browser (RV-13/14); disabled reset-email gate has no lookup/token/mail side effects |
+| **E2E-verified (disposable WooCommerce)** | **69/69** flows incl. E2E-15 (decimal refund), E2E-17 (automatic worker recovery, no duplicate action), E2E-21 (reload-resubmit dedup + 409 + new-key second action), and E2E-22 (oversized sync fails closed on both trigger paths); HMAC `ENFORCED_AND_NEGATIVE_TESTED`; cleanup 0/0/0 |
 | **Repository deployment-ready** | ✅ **DONE** — tracked systemd API/worker units, direct service restart/state checks, migrate-once gate, rollback/install docs, automated failure tests. |
 | **Real staging / production-deployed** | **NONE of the reliability work.** No staging VPS/store exists; PR #4 is not merged; no deployment was performed. |
-| **Still unverified** | live-gateway money movement; customer/review/shipping/tax/gateway config **writes** against a real store; variations; media sideload; deletion propagation; large-sync behavior at scale |
+| **Still unverified** | live-gateway money movement; customer/review/shipping/tax/gateway config **writes** against a real store; variations; media sideload; deletion propagation; successful large-sync completion at scale (**over-cap is now explicitly unsupported and fails closed**) |
 
 ### Latest real results [current — verified from files/commands this session]
 
 | Metric | Value | Source |
 |--------|-------|--------|
-| API tests | **453 / 453** pass, 0 fail | `npm run test` (`apps/api`) |
-| Dashboard tests | **9 / 9** pass | `npm run test` (`apps/dashboard`, vitest) |
-| E2E assertions | **56 / 56** pass, 0 fail, 0 skip | `tests/e2e/woocommerce/run.sh` |
+| API tests | **462 / 462** pass, 0 fail | `npm run test` (`apps/api`) |
+| Dashboard tests | **11 / 11** pass | `npm run test` (`apps/dashboard`, vitest) |
+| E2E assertions | **69 / 69** pass, 0 fail, 0 skip | `tests/e2e/woocommerce/run.sh` |
 | HMAC verdict | `ENFORCED_AND_NEGATIVE_TESTED` | E2E harness |
 | Migrations | **29** total; latest `0028_wp_command_request_fingerprint` | `apps/api/drizzle/` |
 | E2E stack versions | WordPress **7.0.2** / WooCommerce **10.9.4** / connector **1.0.1** | WOOCOMMERCE-E2E-RESULTS.md |
@@ -193,13 +193,14 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 |------|----------------------|----------|--------|--------|----------------------|
 | Secure forgot/reset password | atomic token claim + password change + session revoke; dedicated key always required; email disabled fail-closed or enabled with mandatory SMTP | RV-13/14; API suite | `e6b4e91` + current feature-gate commit | ✅ DONE | enabled delivery remains best-effort fire-and-forget |
 | Real SMTP verification | Mailpit catcher + full browser forgot→reset→login | RV-13/14 | `e6b4e91` | ✅ DONE | verified in disposable env only |
-| Reusable WooCommerce E2E harness | disposable WP+WC+API+worker Docker stack, fail-closed, trap teardown | RV-15/16; 56/56 | `14e9330` | ✅ DONE | not part of per-commit unit run (CI: connector/API PRs, nightly, manual) |
+| Reusable WooCommerce E2E harness | disposable WP+WC+API+worker Docker stack, fail-closed, trap teardown | RV-15/16; 69/69 | `14e9330` + current B1 worktree | ✅ DONE | not part of per-commit unit run (CI: connector/API PRs, nightly, manual) |
 | Inbound/outbound negative HMAC tests | missing/tampered/stale/modified-body → 401 both directions | RV-16 | `14e9330` | ✅ DONE | replay within 300 s accepted by design (idempotency stops side-effects) |
 | Exact decimal-string refunds | `lib/money.ts` integer cents; string boundary; no float/epsilon | RV-18; E2E-15; API suite | `245156e` | ✅ DONE | — |
 | WordPress command worker | bootable `worker.ts`; shared executor; graceful SIGTERM | RV-17; worker boot exit 0 | `f67a411` | ✅ DONE (impl+local) | **not production-deployed** (§6) |
 | VPS worker deployment readiness | separate systemd API/worker units; worker auto-restart; shared validated env; install→migrate once→worker/API restart+state gates | `remote-deploy.test.sh`; §6; `DEPLOYMENT_GUIDE.md` | `chore(deploy): run WordPress command worker` | ✅ **REPOSITORY DONE** | real staging smoke + production installation/deploy remain PENDING |
 | Retry classifier / backoff | transient (net/timeout/408/429/502/503/504) → bounded exp backoff + jitter; permanent + 409 never retried | `wp-commands.retry.test.ts` (21/21) | `f67a411` | ✅ DONE | — |
 | Stale-command sweeper | BullMQ Job Scheduler; due retries + stale in-flight re-claimed | RV-17; executor tests | `f67a411` | ✅ DONE | covers `wp_commands` only, **not** `sync_jobs` (F-P1-04) |
+| Oversized sync fail-closed guard | first parsed connector page is checked before entity upsert; over-cap returns typed `SYNC_PAGE_LIMIT_EXCEEDED`, persists `failed`, preserves prior full-sync entity counts, and does not advance `lastSyncAt` | sync service unit/integration + route-contract tests; E2E-22 (both `/sync/products` and `/wp/sync`) | current B1 worktree | ✅ DONE (B1 guard) | stores above `SYNC_MAX_PAGES` remain unsupported until resumable asynchronous sync; not large-store completion support |
 | Automatic offline recovery | WP down → failed+scheduled → WP up → auto-`succeeded`, note applied once | E2E-17 | `f67a411` | ✅ DONE | — |
 | Stable operation idempotency keys | reload-persistent sessionStorage store; bounded + TTL; all 7 create surfaces; refund key required | Dashboard suite; E2E-21 | `4a7db76` | ✅ DONE (all 7) | keys are per store+operation+target/draft |
 | Canonical request fingerprints | SHA-256 via `fast-json-stable-stringify`; store-scoped; redacted/omitted | API suite; `request-fingerprint.test.ts` | `4a7db76` | ✅ DONE | — |
@@ -225,8 +226,8 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 
 | Question | Answer [current] |
 |----------|------------------|
-| Works locally? | Yes — API boots, both health endpoints, 459/459, dashboard 11/11, worker boots + graceful SIGTERM. |
-| Works in disposable E2E? | Yes — 56/56, HMAC enforced, cleanup 0/0/0. |
+| Works locally? | Yes — API boots, both health endpoints, 462/462, dashboard 11/11, worker boots + graceful SIGTERM. |
+| Works in disposable E2E? | Yes — 69/69, HMAC enforced, cleanup 0/0/0. |
 | Repository deployment readiness? | ✅ **DONE** — tracked systemd API/worker units, migrate-once fail gate, service-state checks, install/rollback docs, executable deploy tests. |
 | Pushed? | `feat/wp-command-reliability`; **PR #4 open**. |
 | Merged? | **No.** |
@@ -329,7 +330,7 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 - **Non-goals:** full observability stack (Phase G).
 
 #### TASK-A5 — (verification) Confirm final verification is complete
-- **Priority:** P1 · Latest: migrations through `0028`, API 459/459 against disposable PostgreSQL/Redis, Dashboard 11/11, WooCommerce E2E 56/56 on the preceding deployment commit, worker boot+SIGTERM, cleanup clean. Re-run affected checks on the merge commit. · **Complexity:** S.
+- **Priority:** P1 · Latest: migrations through `0028`, API 462/462 against disposable PostgreSQL/Redis, Dashboard 11/11, WooCommerce E2E 69/69 on the current B1 worktree, worker boot+SIGTERM, cleanup clean. Re-run affected checks on the merge commit. · **Complexity:** S.
 
 #### TASK-A6 — Recovery-UX parity via a shared hook (non-blocking)
 - **Priority:** P2 (product follow-up; **does not block** the branch)
@@ -344,8 +345,8 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 
 ### Phase B — Sync and data integrity
 
-#### TASK-B1 — Large-sync truncation (F-P1-03)
-- **P1 · Sync.** Current: sync stops at ~10k rows (`SYNC_PAGE_SIZE`×`SYNC_MAX_PAGES`) and marks the job **completed**. Impact: silent data loss for large stores. Files: `apps/api/src/modules/**/sync*.ts`. Migration: possibly a cursor column. Acceptance: sync never marks complete while more pages exist; over-cap is surfaced. Complexity: M. DoD: large-store sync is either complete or explicitly flagged partial with resume.
+#### TASK-B1 — Oversized-sync fail-closed guard (F-P1-03)
+- **P1 · Sync · ✅ DONE (guard only).** Current: after parsing the first connector page, sync rejects `totalPages > SYNC_MAX_PAGES` before that entity's upsert with typed `SYNC_PAGE_LIMIT_EXCEEDED`; the job is `failed`, prior completed-entity counts survive on a full sync, and `lastSyncAt` does not advance. The connect handshake itself does **not** auto-sync; the harness's "initial sync" is the explicit connector request `Saas_Connector_Api_Client::sync` → `POST /wp/sync` → `wpTriggerSyncHandler` → `runFullSync|runEntitySync`. Dashboard `POST /sync/all|products` → `syncAllHandler|syncProductsHandler` reaches the same service. Evidence: API unit/integration tests + E2E-22, 69/69. Migration: none. Remaining limitation: stores above the configured cap are explicitly unsupported; successful large-store sync requires later resumable asynchronous/checkpoint work (B3/G8). Non-goals completed here: no BullMQ sync, checkpoint, stale-job, webhook, deletion, deployment, or production changes.
 
 #### TASK-B2 — Crashed sync jobs stuck forever (F-P1-04)
 - **P1 · Sync.** Current: a crash mid-sync leaves a permanent `running`/`sending` zombie; future syncs blocked. Impact: store sync wedged. Approach: extend the **stale-state sweeper pattern** (already built for `wp_commands`) to `sync_jobs`. Files: `sync.service.ts`, sweeper. Acceptance: stale jobs past timeout are failed/resumed; syncs never wedge. Complexity: M. Dependencies: worker deployed (Phase A). DoD: E2E/integration proves recovery.
@@ -502,7 +503,7 @@ cd apps/api && npm run db:seed
 # ── API checks (apps/api) ──
 cd apps/api && npm run typecheck
 cd apps/api && npm run lint
-cd apps/api && npm run test            # expect 459/459
+cd apps/api && npm run test            # expect 462/462
 
 # ── Dashboard checks (apps/dashboard) ──
 cd apps/dashboard && npm run lint
@@ -518,7 +519,7 @@ find plugins/wordpress-connector -name '*.php' -print0 | xargs -0 -n1 php -l
 # ── WooCommerce E2E (repo root or apps/api) — self-manages its Docker stack ──
 bash tests/e2e/woocommerce/run.sh                      # repo root
 # or:
-cd apps/api && npm run test:e2e:woocommerce            # expect 56/56, HMAC ENFORCED_AND_NEGATIVE_TESTED, cleanup 0/0/0
+cd apps/api && npm run test:e2e:woocommerce            # expect 69/69, HMAC ENFORCED_AND_NEGATIVE_TESTED, cleanup 0/0/0
 
 # ── Git cleanliness (repo root) ──
 git diff HEAD --check

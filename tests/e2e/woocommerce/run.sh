@@ -366,6 +366,34 @@ sleep 2
 assert_eq "e2e21_new_key_second_command" "1" "$(psql_saas "select count(*) from wp_commands where idempotency_key='$KEYB';" | tr -d '[:space:]')"
 assert_eq "e2e21_new_key_second_wc_action" "2" "$(wpphp wc.php OP=notes_contains OID="$WCORDER" NEEDLE="$NEEDLE")"
 
+# ---- oversized sync fails closed (B1 / F-P1-03) ---------------------------
+# The API container is intentionally configured at 2 items x 2 pages. One real
+# E2E product already exists; four direct fixtures take WooCommerce to 5 rows
+# (3 pages) without firing connector webhooks. This proves both authenticated
+# entrypoints share runFullSync/runEntitySync and never report partial success.
+echo "### FLOW GROUP: oversized sync fails closed (B1)"
+SYNC_LAST_BEFORE="$(psql_saas "select last_sync_at::text from store_connections limit 1;" | tr -d '[:space:]')"
+PRODUCTS_BEFORE="$(psql_saas "select count(*) from products;" | tr -d '[:space:]')"
+assert_eq "e2e22_seed_oversized_product_set" "seeded=4" "$(wpphp wc.php OP=seed_products COUNT=4)"
+
+LIMIT_RESPONSE="$(curl -s -w $'\n%{http_code}' -X POST "$SAAS/sync/products" "${AUTH[@]}")"
+LIMIT_CODE="$(printf '%s' "$LIMIT_RESPONSE" | tail -1)"
+LIMIT_BODY="$(printf '%s' "$LIMIT_RESPONSE" | sed '$d')"
+assert_eq "e2e22_dashboard_sync_fails_503" "503" "$LIMIT_CODE"
+assert_contains "e2e22_typed_page_limit_error" '"code":"SYNC_PAGE_LIMIT_EXCEEDED"' "$LIMIT_BODY"
+assert_contains "e2e22_error_entity_only" '"entity":"product"' "$LIMIT_BODY"
+assert_contains "e2e22_error_reported_pages" '"reportedTotalPages":3' "$LIMIT_BODY"
+assert_contains "e2e22_error_configured_limit" '"configuredLimit":2' "$LIMIT_BODY"
+assert_eq "e2e22_dashboard_job_failed" "failed" "$(psql_saas "select status from sync_jobs order by created_at desc limit 1;" | tr -d '[:space:]')"
+assert_eq "e2e22_over_cap_products_not_upserted" "$PRODUCTS_BEFORE" "$(psql_saas "select count(*) from products;" | tr -d '[:space:]')"
+assert_eq "e2e22_last_sync_not_advanced" "$SYNC_LAST_BEFORE" "$(psql_saas "select last_sync_at::text from store_connections limit 1;" | tr -d '[:space:]')"
+
+WP_LIMIT="$(wpphp connector-client.php OP=sync ENTITY=product)"
+assert_contains "e2e22_wp_manual_sync_fails_503" '"code":503' "$WP_LIMIT"
+assert_contains "e2e22_wp_manual_sync_surfaces_limit" 'Sync exceeds the configured page limit.' "$WP_LIMIT"
+assert_eq "e2e22_wp_manual_job_failed" "failed" "$(psql_saas "select status from sync_jobs order by created_at desc limit 1;" | tr -d '[:space:]')"
+assert_eq "e2e22_wp_manual_last_sync_not_advanced" "$SYNC_LAST_BEFORE" "$(psql_saas "select last_sync_at::text from store_connections limit 1;" | tr -d '[:space:]')"
+
 # ============================================================================
 # ---- report ----------------------------------------------------------------
 TOTAL=$((PASS+FAIL+SKIP))
