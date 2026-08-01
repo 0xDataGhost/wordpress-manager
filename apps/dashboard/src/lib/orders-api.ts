@@ -180,6 +180,8 @@ export interface AddOrderWpNoteInput {
   note: string;
   /** True to make the note customer-facing (WooCommerce may email it). */
   customerNote: boolean;
+  /** F-P1-19: stable per-action key so a re-submit reuses the command row. */
+  idempotencyKey?: string;
 }
 
 export interface AddOrderWpNoteResult {
@@ -214,7 +216,8 @@ export interface OrderRefundDto {
 }
 
 export interface CreateOrderRefundInput {
-  amount: number;
+  /** Exact decimal string (≤2 dp) — money-safety (F-P1-18), never a JS float. */
+  amount: string;
   reason?: string;
   /** Move real money at the gateway — also needs orders.refund_payment. */
   refundPayment: boolean;

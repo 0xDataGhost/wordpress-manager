@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ORDER_STATUSES } from "../../db/schema/orders";
+import { isMoneyString, parseMoneyToCents } from "../../lib/money";
 
 const statusField = z.enum(ORDER_STATUSES);
 
@@ -54,6 +55,10 @@ export const addOrderWpNoteSchema = z.object({
   note: z.string().trim().min(1).max(2000),
   // True = customer-facing note (WooCommerce may email it); false = private.
   customerNote: z.boolean().default(false),
+  // F-P1-19: a stable, client-generated key so a re-submit of the SAME note
+  // (after a transient 503 that is auto-recovering) reuses the command row
+  // instead of adding the note twice. Optional (older clients still work).
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 /**
@@ -64,17 +69,25 @@ export const addOrderWpNoteSchema = z.object({
  * connector) against the remaining refundable amount.
  */
 export const createOrderRefundSchema = z.object({
-  amount: z.number().positive().max(99_999_999.99),
+  // Money-safety (F-P1-18): the amount is an EXACT decimal STRING (≤2 dp), never
+  // a JS number — so it never passes through floating-point. Validated for shape
+  // here and again server-side (in integer cents) against the remaining amount.
+  amount: z.string().refine((s) => {
+    // Guard parseMoneyToCents behind the shape check so it never throws mid-parse.
+    if (!isMoneyString(s)) return false;
+    const cents = parseMoneyToCents(s);
+    return cents > 0 && cents <= 9_999_999_999;
+  }, "Amount must be a positive decimal (up to 2 places) of at most 99999999.99"),
   reason: z.string().trim().max(500).optional(),
   refundPayment: z.boolean().default(false),
   restockItems: z.boolean().default(false),
-  // Money-safety (Phase 32 audit fix): a stable, client-generated key that
-  // survives retries of the SAME logical refund (a re-submitted request after
-  // a timeout/dropped response). The connector keys its WooCommerce refund on
-  // this before any gateway call, so a retry finds the existing refund instead
-  // of moving money twice. Absent (older client) → the server mints one, which
-  // still prevents concurrent double-submits via the DB in-flight guard.
-  idempotencyKey: z.string().uuid().optional(),
+  // Money-safety (Phase 32) + F-P1-19: a stable, client-generated key that
+  // survives retries of the SAME logical refund (a re-submitted request after a
+  // timeout/dropped response). The connector keys its WooCommerce refund on this
+  // before any gateway call, so a retry finds the existing refund instead of
+  // moving money twice. Now **required** (SA6-03) so a client can never omit it
+  // and fall back to a fresh-UUID that would let a duplicate resubmit through.
+  idempotencyKey: z.string().uuid(),
 });
 
 export type ListOrdersQuery = z.infer<typeof listOrdersQuerySchema>;

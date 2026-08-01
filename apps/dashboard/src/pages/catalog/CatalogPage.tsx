@@ -8,6 +8,12 @@ import { EmptyState } from "@/components/shared/EmptyState";
 import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/auth/AuthProvider";
+import {
+  clearDraftTarget,
+  clearIdempotencyKey,
+  getOrCreateDraftTarget,
+  getOrCreateIdempotencyKey,
+} from "@/lib/idempotency-store";
 import { TaxonomyTermDialog } from "@/components/catalog/TaxonomyTermDialog";
 import {
   TAXONOMY_VALUES,
@@ -44,7 +50,7 @@ type DialogState = {
 };
 
 function TaxonomyTab({ taxonomy }: { taxonomy: Taxonomy }) {
-  const { hasPermission } = useAuth();
+  const { hasPermission, store } = useAuth();
   const canManage = hasPermission("catalog.manage_taxonomies");
   const isCategory = taxonomy === "categories";
 
@@ -113,7 +119,14 @@ function TaxonomyTab({ taxonomy }: { taxonomy: Taxonomy }) {
       if (dialog.term) {
         await updateTaxonomyTerm(taxonomy, dialog.term.id, input);
       } else {
-        await createTaxonomyTerm(taxonomy, input);
+        const storeId = store?.id ?? "";
+        // Create-without-server-target: a persisted local draft id keeps the key
+        // stable across reload; both are cleared on success (F-P1-19).
+        const draft = getOrCreateDraftTarget(storeId, "taxonomy_create");
+        const key = getOrCreateIdempotencyKey(storeId, "taxonomy_create", draft);
+        await createTaxonomyTerm(taxonomy, { ...input, idempotencyKey: key });
+        clearIdempotencyKey(storeId, "taxonomy_create", draft);
+        clearDraftTarget(storeId, "taxonomy_create");
       }
       setDialog({ open: false, term: null });
       await load();

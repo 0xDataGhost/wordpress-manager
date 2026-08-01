@@ -25,6 +25,10 @@ import { LoadingState } from "@/components/shared/LoadingState";
 import { ErrorState } from "@/components/shared/ErrorState";
 import { useAuth } from "@/components/auth/AuthProvider";
 import {
+  clearIdempotencyKey,
+  getOrCreateIdempotencyKey,
+} from "@/lib/idempotency-store";
+import {
   createOrderRefund,
   listOrderRefunds,
   type OrderDto,
@@ -42,11 +46,16 @@ interface OrderRefundsCardProps {
   onOrderUpdated: (order: OrderDto) => void;
 }
 
-/** Remaining refundable amount = total − totalRefunded, floored at zero. */
-function remainingRefundable(total: string, refunded: string): number {
-  const remaining = Number(total) - Number(refunded);
-  if (Number.isNaN(remaining)) return 0;
-  return Math.max(0, Math.round(remaining * 100) / 100);
+/** Parses a decimal money string to EXACT integer cents (no JS float). */
+function moneyToCents(s: string): number {
+  if (!/^\d+(\.\d{1,2})?$/.test(s)) return 0;
+  const [whole, frac = ""] = s.split(".");
+  return parseInt(whole, 10) * 100 + parseInt(`${frac}00`.slice(0, 2), 10);
+}
+
+/** Remaining refundable amount in exact integer cents, floored at zero. */
+function remainingRefundableCents(total: string, refunded: string): number {
+  return Math.max(0, moneyToCents(total) - moneyToCents(refunded));
 }
 
 /**
@@ -62,7 +71,7 @@ export function OrderRefundsCard({
   currency,
   onOrderUpdated,
 }: OrderRefundsCardProps) {
-  const { hasPermission } = useAuth();
+  const { hasPermission, store } = useAuth();
   const canRefund = hasPermission("orders.refund");
   const canRefundPayment = hasPermission("orders.refund_payment");
 
@@ -80,9 +89,9 @@ export function OrderRefundsCard({
   // Stable per-attempt idempotency key: generated once when the dialog opens so
   // a retry of the SAME refund (e.g. after a timeout) reuses it and the backend
   // never moves money twice (Phase 32 money-safety).
-  const [idempotencyKey, setIdempotencyKey] = useState("");
 
-  const remaining = remainingRefundable(orderTotal, totalRefunded);
+  const remainingCents = remainingRefundableCents(orderTotal, totalRefunded);
+  const remaining = remainingCents / 100; // display value only; the guard uses cents
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -108,17 +117,22 @@ export function OrderRefundsCard({
     setRefundPayment(false);
     setDialogError(null);
     setSubmitting(false);
-    setIdempotencyKey(crypto.randomUUID());
     setDialogOpen(true);
   }
 
   async function handleSubmit() {
-    const parsed = Number(amount);
-    if (!amount || Number.isNaN(parsed) || parsed <= 0) {
+    // Money-safety (F-P1-18): the amount is sent as an EXACT decimal STRING; it
+    // never passes through a JS float here. Validation is by shape + integer
+    // cents; the server re-validates authoritatively in cents.
+    const trimmed = amount.trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmed) || !/[1-9]/.test(trimmed)) {
       setDialogError("أدخل مبلغاً صحيحاً أكبر من صفر.");
       return;
     }
-    if (parsed > remaining) {
+    const [whole, frac = ""] = trimmed.split(".");
+    const amountCents =
+      parseInt(whole, 10) * 100 + parseInt(`${frac}00`.slice(0, 2), 10);
+    if (amountCents > remainingCents) {
       setDialogError(
         `المبلغ يتجاوز المتاح للاسترداد (${formatMoney(remaining, currency)}).`,
       );
@@ -126,15 +140,24 @@ export function OrderRefundsCard({
     }
     setSubmitting(true);
     setDialogError(null);
+    // F-P1-19: reload/retry-stable refund key scoped by the order; cleared on
+    // terminal success so a genuinely new refund gets a fresh key.
+    const storeId = store?.id ?? "";
+    const idempotencyKey = getOrCreateIdempotencyKey(
+      storeId,
+      "order_refund",
+      orderId,
+    );
     try {
       const trimmedReason = reason.trim();
       const result = await createOrderRefund(orderId, {
-        amount: parsed,
+        amount: trimmed,
         reason: trimmedReason === "" ? undefined : trimmedReason,
         refundPayment: canRefundPayment ? refundPayment : false,
         restockItems,
         idempotencyKey,
       });
+      clearIdempotencyKey(storeId, "order_refund", orderId);
       setDialogOpen(false);
       onOrderUpdated(result.order);
       await load();

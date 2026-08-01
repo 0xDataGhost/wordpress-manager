@@ -31,9 +31,21 @@ export interface RotatedToken {
   storeId: string;
 }
 
-/** Revokes every still-active refresh token for a user (breach response). */
-async function revokeAllUserTokens(userId: string): Promise<void> {
-  await db
+/** A drizzle executor: the pool OR an open transaction (both expose `.update`). */
+type DbExecutor = Pick<typeof db, "update">;
+
+/**
+ * Revokes every still-active refresh token for a user. Accepts an optional
+ * transaction executor so it can be part of an ATOMIC operation (e.g. a password
+ * reset — token claim + password change + session revocation commit together or
+ * not at all); defaults to the pool. Used both as a breach response (reuse
+ * detection) and after a password reset.
+ */
+export async function revokeAllRefreshTokensForUser(
+  userId: string,
+  executor: DbExecutor = db,
+): Promise<void> {
+  await executor
     .update(refreshTokens)
     .set({ revokedAt: new Date() })
     .where(
@@ -63,7 +75,7 @@ export async function rotateRefreshToken(
   // token for the user. This runs as its own committed statement — it must NOT
   // be inside the transaction below, whose throw would roll the revocation back.
   if (row.revokedAt) {
-    await revokeAllUserTokens(row.userId);
+    await revokeAllRefreshTokensForUser(row.userId);
     throw new UnauthorizedError("Refresh token has already been used");
   }
 

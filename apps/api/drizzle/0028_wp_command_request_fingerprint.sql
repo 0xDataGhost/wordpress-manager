@@ -1,0 +1,1 @@
+ALTER TABLE "wp_commands" ADD COLUMN "request_fingerprint" text;

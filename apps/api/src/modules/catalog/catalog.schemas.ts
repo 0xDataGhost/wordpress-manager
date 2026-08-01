@@ -40,6 +40,9 @@ export const createTaxonomySchema = z.object({
   slug: z.string().trim().max(200).optional(),
   description: descriptionField.optional(),
   parentWpId: z.number().int().positive().nullish(),
+  // F-P1-19: stable client key so a re-submitted term-create reuses the command
+  // row instead of creating a duplicate taxonomy term.
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 export const updateTaxonomySchema = z

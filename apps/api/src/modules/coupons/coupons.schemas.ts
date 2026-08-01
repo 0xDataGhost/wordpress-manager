@@ -40,7 +40,12 @@ const couponBodyShape = {
   emailRestrictions: emailListField.optional(),
 };
 
-export const createCouponSchema = z.object(couponBodyShape);
+export const createCouponSchema = z.object({
+  ...couponBodyShape,
+  // F-P1-19: stable client key so a re-submit of the SAME coupon-create (after a
+  // transient 503) reuses the command row instead of creating a duplicate coupon.
+  idempotencyKey: z.string().uuid().optional(),
+});
 
 export const updateCouponSchema = z
   .object({

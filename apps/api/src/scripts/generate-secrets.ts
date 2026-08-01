@@ -61,6 +61,10 @@ const lines = [
   "# JWT signing secrets (>=32 chars). Safe to rotate (invalidates sessions).",
   `JWT_ACCESS_SECRET=${strongHex()}`,
   `JWT_REFRESH_SECRET=${strongHex()}`,
+  "# HMAC-SHA256 secret for password-reset tokens (F-P0-01). MUST be distinct from",
+  "# every other secret. Required in production. Safe to rotate (only invalidates",
+  "# any in-flight reset links).",
+  `PASSWORD_RESET_HASH_KEY=${strongHex()}`,
   "",
 ];
 

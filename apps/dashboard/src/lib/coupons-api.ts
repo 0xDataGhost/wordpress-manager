@@ -86,6 +86,8 @@ export interface CouponCreateInput {
   productCategoryIds?: number[];
   excludedProductCategoryIds?: number[];
   emailRestrictions?: string[];
+  /** F-P1-19: stable per-action key so a re-submit reuses the command row. */
+  idempotencyKey?: string;
 }
 
 /**

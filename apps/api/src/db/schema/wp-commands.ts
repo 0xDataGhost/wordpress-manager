@@ -80,10 +80,22 @@ export const wpCommands = pgTable(
     targetWpId: integer("target_wp_id"),
     // Normalized request body sent to the connector. Never secrets.
     payload: jsonb("payload"),
+    // Canonical request fingerprint (F-P1-19): a SHA-256 of the store scope,
+    // command type, target, route, expected version, and canonical business
+    // payload — NOT the idempotency key, command id, timestamps, or secrets. Used
+    // only to detect idempotency-key REUSE for a DIFFERENT request (→ typed 409).
+    // Never exposed by serializers or logs.
+    requestFingerprint: text("request_fingerprint"),
     // Compare-and-set token (the entity date_modified the SaaS last saw).
     expectedVersion: text("expected_version"),
     status: text("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
+    // When a transient failure schedules an automatic retry, this is the earliest
+    // time the background worker/sweeper may re-attempt (bounded exponential
+    // backoff). NULL means "not scheduled for automatic retry" — either the
+    // command is terminal, in flight, or its failure was permanent (manual-only).
+    // The sweeper (F-P1-16) claims `failed` rows whose next_attempt_at is due.
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
     // Sanitized message of the last failure; never raw payload dumps.
     lastError: text("last_error"),
     // Normalized connector response data on success.
@@ -117,6 +129,16 @@ export const wpCommands = pgTable(
     storeStatusIdx: index("wp_commands_store_status_idx").on(
       table.storeId,
       table.status,
+    ),
+    // Backs the recovery sweeper (F-P1-16): due auto-retries are found by
+    // (status, next_attempt_at); stale in-flight commands by (status, updated_at).
+    recoveryIdx: index("wp_commands_recovery_idx").on(
+      table.status,
+      table.nextAttemptAt,
+    ),
+    staleSendingIdx: index("wp_commands_stale_sending_idx").on(
+      table.status,
+      table.updatedAt,
     ),
     storeDomainTargetIdx: index("wp_commands_store_domain_target_idx").on(
       table.storeId,

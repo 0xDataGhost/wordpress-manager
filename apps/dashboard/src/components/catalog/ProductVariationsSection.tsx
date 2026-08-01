@@ -1,4 +1,9 @@
 import { useState } from "react";
+import { useAuth } from "@/components/auth/AuthProvider";
+import {
+  clearIdempotencyKey,
+  getOrCreateIdempotencyKey,
+} from "@/lib/idempotency-store";
 import { Plus, Trash2, X } from "lucide-react";
 import {
   Card,
@@ -64,6 +69,7 @@ export function ProductVariationsSection({
   const [status, setStatus] = useState<CatalogProductStatus>("publish");
   const [attrs, setAttrs] = useState<AttrRow[]>([newAttrRow()]);
   const [creating, setCreating] = useState(false);
+  const { store } = useAuth();
   const [dialogError, setDialogError] = useState<string | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<VariationDto | null>(null);
@@ -89,6 +95,13 @@ export function ProductVariationsSection({
   async function handleCreate() {
     setCreating(true);
     setDialogError(null);
+    const storeId = store?.id ?? "";
+    // F-P1-19: reload/retry-stable key scoped by the parent product.
+    const idempotencyKey = getOrCreateIdempotencyKey(
+      storeId,
+      "variation_create",
+      productId,
+    );
     try {
       const input: VariationInput = {
         regularPrice: regularPrice ? Number(regularPrice) : undefined,
@@ -96,8 +109,10 @@ export function ProductVariationsSection({
         stockQuantity: stockQuantity ? Number(stockQuantity) : undefined,
         status,
         attributes: buildAttributes(),
+        idempotencyKey,
       };
       const created = await createVariation(productId, input);
+      clearIdempotencyKey(storeId, "variation_create", productId);
       setVariations((prev) => [...prev, created]);
       setOpen(false);
       resetForm();

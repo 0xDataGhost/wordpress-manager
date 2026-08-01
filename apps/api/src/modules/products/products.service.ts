@@ -185,6 +185,7 @@ export async function publishProductToWp(
   storeId: string,
   id: string,
   userId: string | null = null,
+  idempotencyKey?: string,
 ): Promise<PublishResult> {
   const product = await getProductById(storeId, id);
   if (!product) {
@@ -210,6 +211,9 @@ export async function publishProductToWp(
     action: isUpdate ? "update" : "create",
     targetWpId: product.wpProductId,
     payload: wooPayload,
+    // F-P1-19: a client-supplied key (Idempotency-Key header) lets a re-clicked
+    // publish reuse the command row instead of creating a duplicate product.
+    idempotencyKey,
     createdBy: userId,
   });
 

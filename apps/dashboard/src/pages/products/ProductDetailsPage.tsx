@@ -9,6 +9,10 @@ import { ConfirmDialog } from "@/components/shared/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/components/auth/AuthProvider";
 import {
+  clearIdempotencyKey,
+  getOrCreateIdempotencyKey,
+} from "@/lib/idempotency-store";
+import {
   Card,
   CardContent,
   CardHeader,
@@ -52,7 +56,7 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
 export function ProductDetailsPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { hasPermission } = useAuth();
+  const { hasPermission, store } = useAuth();
   const canEdit = hasPermission("products.edit");
   const canArchive = hasPermission("products.delete");
   const canDelete = hasPermission("products.delete");
@@ -94,10 +98,15 @@ export function ProductDetailsPage() {
 
   async function handlePublish() {
     if (!id) return;
+    const storeId = store?.id ?? "";
+    // F-P1-19: reload/retry-stable key so a re-clicked publish can't duplicate
+    // (sent as an Idempotency-Key header for this body-less endpoint).
+    const key = getOrCreateIdempotencyKey(storeId, "product_publish", id);
     setPublishing(true);
     setBanner(null);
     try {
-      const result = await publishProduct(id);
+      const result = await publishProduct(id, key);
+      clearIdempotencyKey(storeId, "product_publish", id);
       // Reflect the WooCommerce id and refreshed sync time immediately.
       setProduct(result.product);
       setBanner({

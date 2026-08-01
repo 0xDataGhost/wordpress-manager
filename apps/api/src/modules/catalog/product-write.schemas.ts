@@ -15,6 +15,9 @@ export const variationSchema = z.object({
   // Attribute selection: WooCommerce attribute name -> option value.
   attributes: z.record(z.string().max(200), z.string().max(200)).optional(),
   imageUrl: z.string().trim().url().max(2048).nullish(),
+  // F-P1-19: stable client key so a re-submitted variation-create reuses the
+  // command row instead of creating a duplicate variation. (Ignored on update.)
+  idempotencyKey: z.string().uuid().optional(),
 });
 
 export const variationParamsSchema = z.object({

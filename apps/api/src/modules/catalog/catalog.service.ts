@@ -183,6 +183,8 @@ export async function createTaxonomyTerm(
       description: input.description,
       parentWpId: input.parentWpId ?? null,
     },
+    // F-P1-19: reuse the command row on a re-submit of the same term-create.
+    idempotencyKey: input.idempotencyKey,
     createdBy: userId,
   });
   const result = parseTaxonomyResult(command.result);

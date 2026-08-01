@@ -59,8 +59,8 @@ export async function replyReviewHandler(
 ): Promise<void> {
   const { storeId, userId } = getAuth(req);
   const { id } = req.params as ReviewParams;
-  const { reply } = req.body as ReplyReviewInput;
-  const result = await replyToReview(storeId, id, reply, userId);
+  const { reply, idempotencyKey } = req.body as ReplyReviewInput;
+  const result = await replyToReview(storeId, id, reply, userId, idempotencyKey);
   await recordAuditFromRequest(req, {
     action: AUDIT_ACTIONS.REVIEW_REPLIED,
     entityType: AUDIT_ENTITY_TYPES.REVIEW,

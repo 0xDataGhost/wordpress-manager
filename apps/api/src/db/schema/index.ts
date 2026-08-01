@@ -14,6 +14,7 @@ export * from "./permissions";
 export * from "./role-permissions";
 export * from "./user-roles";
 export * from "./refresh-tokens";
+export * from "./password-reset-tokens";
 export * from "./store-connections";
 export * from "./products";
 export * from "./product-images";

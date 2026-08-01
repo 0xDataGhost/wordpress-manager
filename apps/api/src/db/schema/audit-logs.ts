@@ -12,6 +12,7 @@ import { users } from "./users";
 export const AUDIT_ACTIONS = {
   LOGIN: "auth.login",
   LOGOUT: "auth.logout",
+  PASSWORD_RESET_COMPLETED: "auth.password_reset_completed",
   PRODUCT_CREATED: "product.created",
   PRODUCT_UPDATED: "product.updated",
   PRODUCT_ARCHIVED: "product.archived",

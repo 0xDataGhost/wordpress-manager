@@ -92,6 +92,8 @@ export async function createVariation(
     action: "create_variation",
     targetWpId: product.wpProductId,
     payload: variationPayload(input),
+    // F-P1-19: reuse the command row on a re-submit of the same variation.
+    idempotencyKey: input.idempotencyKey,
     createdBy: userId,
   });
   const result = parseVariationResult(command.result);

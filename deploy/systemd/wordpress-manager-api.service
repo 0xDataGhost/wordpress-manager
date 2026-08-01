@@ -1,0 +1,25 @@
+[Unit]
+Description=WordPress Manager API
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=wordpress-manager
+Group=wordpress-manager
+WorkingDirectory=/var/www/wordpress-manager/api
+EnvironmentFile=/var/www/wordpress-manager/api/.env
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/env node dist/index.js
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=20s
+NoNewPrivileges=true
+PrivateTmp=true
+SyslogIdentifier=wordpress-manager-api
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

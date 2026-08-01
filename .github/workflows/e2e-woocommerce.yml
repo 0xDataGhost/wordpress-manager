@@ -1,0 +1,61 @@
+name: WooCommerce Connector E2E
+
+# Heavy, Docker-based end-to-end verification of the WordPress/WooCommerce
+# connector. Deliberately NOT part of the per-commit unit-test job — it runs on:
+#   - pull requests that touch connector / API-integration / harness code
+#   - a nightly schedule
+#   - manual dispatch
+# No production credentials are used; the harness generates all secrets at runtime.
+
+on:
+  pull_request:
+    paths:
+      - "plugins/wordpress-connector/**"
+      - "apps/api/src/modules/connections/**"
+      - "apps/api/src/modules/wp-commands/**"
+      - "apps/api/src/modules/webhooks/**"
+      - "apps/api/src/modules/sync/**"
+      - "apps/api/src/middleware/authenticate-connector.ts"
+      - "apps/api/src/middleware/verify-connector-signature.ts"
+      - "apps/api/src/lib/connector-signature.ts"
+      - "apps/api/src/lib/connector-crypto.ts"
+      - "tests/e2e/woocommerce/**"
+  schedule:
+    - cron: "0 3 * * *" # nightly at 03:00 UTC
+  workflow_dispatch: {}
+
+concurrency:
+  group: e2e-woocommerce-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  woocommerce-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # The EXACT command documented in tests/e2e/woocommerce/README.md (repo root).
+      # It is fail-closed: a non-zero exit here fails the job (the upload step below
+      # runs regardless via `if: always()` but does NOT mask this exit code).
+      - name: Run WooCommerce connector E2E harness
+        run: npm --prefix apps/api run test:e2e:woocommerce
+
+      # report.txt / report.json are the ONLY artifacts, and they are sanitized by
+      # construction: run.sh writes only per-test PASS/FAIL names, totals, the
+      # resolved version matrix, and the hmac verdict. No secrets, connector keys,
+      # signatures, raw payloads, idempotency keys, reset tokens, or credentials are
+      # ever written to them. Container logs are intentionally NOT uploaded.
+      - name: Upload sanitized E2E report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: woocommerce-e2e-report
+          path: |
+            tests/e2e/woocommerce/report.txt
+            tests/e2e/woocommerce/report.json
+          if-no-files-found: ignore

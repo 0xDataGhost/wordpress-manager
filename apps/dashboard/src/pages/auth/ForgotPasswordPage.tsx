@@ -3,7 +3,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Link } from "react-router-dom";
-import { ArrowRight, MailCheck } from "lucide-react";
+import { ArrowRight, CircleAlert, MailCheck } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -14,6 +14,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { forgotPassword } from "@/lib/auth-api";
+import { ApiError } from "@/lib/http";
 
 const schema = z.object({
   email: z
@@ -26,18 +28,37 @@ type ForgotForm = z.infer<typeof schema>;
 
 export function ForgotPasswordPage() {
   const [sent, setSent] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<ForgotForm>({
     resolver: zodResolver(schema),
     defaultValues: { email: "" },
   });
 
-  // UI-only in Phase 1.
-  const onSubmit = handleSubmit(() => {
-    setSent(true);
+  const onSubmit = handleSubmit(async (values) => {
+    try {
+      // The response is intentionally generic (no account enumeration): show the
+      // same confirmation regardless of whether the email is registered.
+      await forgotPassword(values.email);
+      setSent(true);
+    } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.code === "PASSWORD_RESET_EMAIL_DISABLED"
+      ) {
+        setUnavailable(true);
+        return;
+      }
+      const message =
+        error instanceof ApiError
+          ? error.message
+          : "تعذّر إرسال الطلب. تحقق من اتصالك وحاول مرة أخرى.";
+      setError("root", { message });
+    }
   });
 
   return (
@@ -49,7 +70,20 @@ export function ForgotPasswordPage() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        {sent ? (
+        {unavailable ? (
+          <div
+            role="status"
+            className="flex flex-col items-center gap-3 py-4 text-center"
+          >
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-warning/10 text-warning">
+              <CircleAlert className="h-6 w-6" />
+            </div>
+            <p className="text-sm text-muted-foreground">
+              استعادة كلمة المرور غير متاحة مؤقتًا. يمكنك العودة لتسجيل الدخول
+              والمحاولة لاحقًا.
+            </p>
+          </div>
+        ) : sent ? (
           <div className="flex flex-col items-center gap-3 py-4 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-full bg-success/10 text-success">
               <MailCheck className="h-6 w-6" />
@@ -60,6 +94,15 @@ export function ForgotPasswordPage() {
           </div>
         ) : (
           <form onSubmit={onSubmit} className="space-y-4" noValidate>
+            {errors.root ? (
+              <div
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+              >
+                {errors.root.message}
+              </div>
+            ) : null}
+
             <div className="space-y-2">
               <Label htmlFor="email">البريد الإلكتروني</Label>
               <Input
@@ -77,7 +120,7 @@ export function ForgotPasswordPage() {
               ) : null}
             </div>
             <Button type="submit" className="w-full" disabled={isSubmitting}>
-              إرسال رابط الاستعادة
+              {isSubmitting ? "جارٍ الإرسال…" : "إرسال رابط الاستعادة"}
             </Button>
           </form>
         )}

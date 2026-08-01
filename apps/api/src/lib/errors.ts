@@ -5,7 +5,9 @@ export type ErrorCode =
   | "FORBIDDEN"
   | "NOT_FOUND"
   | "CONFLICT"
+  | "IDEMPOTENCY_KEY_REUSE"
   | "RATE_LIMITED"
+  | "PASSWORD_RESET_EMAIL_DISABLED"
   | "SERVICE_UNAVAILABLE"
   | "INTERNAL_ERROR";
 
@@ -66,8 +68,24 @@ export class ConflictError extends AppError {
   }
 }
 
+/**
+ * Same idempotency key presented with a DIFFERENT request fingerprint (F-P1-19).
+ * A typed 409 distinct from a plain compare-and-set conflict: the client reused a
+ * key for a different logical action, which must never silently execute.
+ */
+export class IdempotencyKeyReuseError extends AppError {
+  constructor(
+    message = "This idempotency key was already used for a different request.",
+  ) {
+    super(message, { statusCode: 409, code: "IDEMPOTENCY_KEY_REUSE" });
+  }
+}
+
 export class RateLimitError extends AppError {
-  constructor(message = "Too many requests. Please try again later.", details?: unknown) {
+  constructor(
+    message = "Too many requests. Please try again later.",
+    details?: unknown,
+  ) {
     super(message, { statusCode: 429, code: "RATE_LIMITED", details });
   }
 }
@@ -75,5 +93,15 @@ export class RateLimitError extends AppError {
 export class ServiceUnavailableError extends AppError {
   constructor(message = "Service temporarily unavailable", details?: unknown) {
     super(message, { statusCode: 503, code: "SERVICE_UNAVAILABLE", details });
+  }
+}
+
+/** Fail-closed password recovery gate; deliberately identical for every email. */
+export class PasswordResetEmailDisabledError extends AppError {
+  constructor() {
+    super("Password recovery is temporarily unavailable.", {
+      statusCode: 503,
+      code: "PASSWORD_RESET_EMAIL_DISABLED",
+    });
   }
 }
