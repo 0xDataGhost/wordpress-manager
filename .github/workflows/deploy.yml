@@ -84,6 +84,11 @@ jobs:
           rsync -avz -e "ssh -p ${{ secrets.SSH_PORT }}" \
             apps/api/drizzle/ \
             ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/var/www/wordpress-manager/api/drizzle/
+          # Repository-owned service templates are copied for explicit operator
+          # installation. CI never writes /etc/systemd/system directly.
+          rsync -avz --delete -e "ssh -p ${{ secrets.SSH_PORT }}" \
+            deploy/systemd/ \
+            ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/var/www/wordpress-manager/deploy/systemd/
 
       - name: Deploy Dashboard build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -92,10 +97,11 @@ jobs:
             apps/dashboard/dist/ \
             ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/var/www/wordpress-manager/dashboard/
 
-      - name: Install deps, migrate & restart
+      - name: Install deps, migrate & restart API + worker
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         # The remote sequence lives in scripts/remote-deploy.sh (version
-        # controlled + covered by remote-deploy.test.sh). It runs under
-        # `set -euo pipefail`, so a migration failure aborts before the restart.
+        # controlled + covered by remote-deploy.test.sh). It installs first,
+        # migrates exactly once, then restarts and checks worker + API. It runs
+        # under `set -euo pipefail`, so a migration failure starts neither.
         run: |
           ssh -p ${{ secrets.SSH_PORT }} ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }} 'bash -s' < scripts/remote-deploy.sh

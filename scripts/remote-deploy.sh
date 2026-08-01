@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 #
-# Remote deploy step, executed on the production VPS over SSH by
+# Remote deploy step, executed on the VPS over SSH by
 # .github/workflows/deploy.yml (piped in via `ssh ... 'bash -s'`).
 #
-# CORRECTNESS GUARANTEE: the database migration MUST succeed before the API is
-# restarted. Everything runs under `set -euo pipefail`, so if the migration
-# exits non-zero the script aborts immediately and the restart line below is
-# NEVER reached — the API is never restarted against a schema that does not
-# match the freshly deployed code.
+# CORRECTNESS GUARANTEE: dependencies install first, then the database migration
+# runs exactly once. The migration MUST succeed before either long-lived process
+# is restarted. Everything runs under `set -euo pipefail`, so any failure aborts
+# immediately. The worker is restarted and checked first; if it cannot become
+# active, the API restart is not attempted and the deployment fails.
 #
 # This replaces the previous chain:
 #     node --env-file=.env dist/db/migrate.js 2>/dev/null || \
@@ -21,19 +21,30 @@
 # version. `.env` is read from the working directory (APP_DIR), which is where
 # the server keeps it.
 #
-# The three actions are overridable via env vars for ONE reason only: so the
+# The actions are overridable via env vars for ONE reason only: so the complete
 # gate can be exercised in CI without a real server (see remote-deploy.test.sh).
-# Production passes no overrides and uses the defaults below. The values are
-# trusted constants (never user input); `bash -c` is used purely to allow the
-# test to substitute a stub command.
+# A real deployment passes no overrides and uses the repository-owned systemd
+# units in deploy/systemd. The values are trusted operator constants (never user
+# input); `bash -c` is used purely to allow tests to substitute stub commands.
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/var/www/wordpress-manager/api}"
 : "${INSTALL_CMD:=npm ci --omit=dev}"
 : "${MIGRATE_CMD:=node -r dotenv/config dist/db/migrate.js}"
-: "${RESTART_CMD:=sudo /usr/local/bin/restart-manager-api}"
+: "${RESTART_WORKER_CMD:=sudo systemctl restart wordpress-manager-worker.service}"
+: "${CHECK_WORKER_CMD:=systemctl is-active --quiet wordpress-manager-worker.service}"
+: "${RESTART_API_CMD:=sudo systemctl restart wordpress-manager-api.service}"
+: "${CHECK_API_CMD:=systemctl is-active --quiet wordpress-manager-api.service}"
+: "${SERVICE_STARTUP_GRACE_SECONDS:=2}"
 
 cd "$APP_DIR"
 bash -c "$INSTALL_CMD"
-bash -c "$MIGRATE_CMD"   # migration gate: a failure aborts here under `set -e`
-bash -c "$RESTART_CMD"   # only reached when the migration succeeded
+bash -c "$MIGRATE_CMD" # migration gate: a failure aborts before either restart
+
+bash -c "$RESTART_WORKER_CMD"
+sleep "$SERVICE_STARTUP_GRACE_SECONDS"
+bash -c "$CHECK_WORKER_CMD"
+
+bash -c "$RESTART_API_CMD"
+sleep "$SERVICE_STARTUP_GRACE_SECONDS"
+bash -c "$CHECK_API_CMD"

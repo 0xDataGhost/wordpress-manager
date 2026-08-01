@@ -1,130 +1,232 @@
 # Deployment Guide
 
-Step-by-step instructions for the first production deployment. See `deployment-checklist.md` for the full ordered checklist and `PRODUCTION_ENVIRONMENT.md` for topology and variable reference.
+This repository deploys to a self-managed Linux VPS. GitHub Actions builds the
+applications, copies artifacts over SSH/rsync to `/var/www/wordpress-manager`,
+runs one gated database migration command, and then restarts the long-lived
+processes with systemd.
 
----
+> A push to `main` automatically runs the production deployment in
+> `.github/workflows/deploy.yml`. Do not merge until the server prerequisites
+> below have been installed and verified. The local, untracked `render.yaml` is
+> not part of this deployment path.
 
-## Pre-Deploy (Do Once Before Anything Else)
+## Runtime topology
 
-### 1. Generate All Secrets
+| Component | Process | Network | Supervisor |
+|---|---|---|---|
+| API | `node dist/index.js` | HTTP on `HOST`/`PORT` (default `0.0.0.0:4000`) | `wordpress-manager-api.service` |
+| WP-command worker | `node dist/worker.js` | No HTTP listener or exposed port | `wordpress-manager-worker.service` |
+| Dashboard | static files in `apps/dashboard/dist` | served by the existing web server/CDN | none |
+| PostgreSQL | external via `DATABASE_URL` | private | provider/server managed |
+| Redis/BullMQ | external via `REDIS_URL` | private | provider/server managed |
+
+The API and worker use the same build, working directory, validated environment
+file, database, Redis instance, JWT configuration, and connector encryption
+key. Pino records `service=api` and `service=worker`; journald also separates
+them with `wordpress-manager-api` and `wordpress-manager-worker` identifiers.
+
+## Server assumptions
+
+- Linux with systemd and Node.js 22 available as `node` in
+  `/usr/local/bin`, `/usr/bin`, or `/bin`.
+- Application directory: `/var/www/wordpress-manager/api`.
+- A non-login service account and group named `wordpress-manager`.
+- The GitHub Actions SSH deploy user can write the application/dashboard
+  directories and belongs to the `wordpress-manager` group.
+- PostgreSQL and Redis are already provisioned and reachable from the VPS.
+- A TLS reverse proxy routes API traffic to the configured API port.
+- The deploy user has narrowly scoped, passwordless sudo permission to restart
+  the two named systemd units. It does not need general passwordless sudo.
+
+The previous `/usr/local/bin/restart-manager-api` helper is external to Git and
+is no longer used by `scripts/remote-deploy.sh`. Before enabling these units,
+identify and disable any legacy API supervisor that would otherwise start a
+second `node dist/index.js` process.
+
+## One-time server installation
+
+### 1. Create the service account and directories
+
+Run as an administrator, substituting the real existing SSH deploy user for
+`<deploy-user>`:
+
+```bash
+sudo useradd --system --home-dir /var/www/wordpress-manager \
+  --shell /usr/sbin/nologin wordpress-manager
+sudo install -d -o <deploy-user> -g wordpress-manager -m 2775 \
+  /var/www/wordpress-manager/api \
+  /var/www/wordpress-manager/dashboard \
+  /var/www/wordpress-manager/deploy/systemd
+sudo usermod -aG wordpress-manager <deploy-user>
+```
+
+If the account or directories already exist, reconcile ownership and group
+membership instead of recreating them. Re-login the deploy user after changing
+group membership.
+
+### 2. Install the reviewed service templates
+
+Copy the exact files from `deploy/systemd/` to the server, review `User`,
+`Group`, paths, and Node availability, then install them root-owned:
+
+```bash
+sudo install -o root -g root -m 0644 \
+  /var/www/wordpress-manager/deploy/systemd/wordpress-manager-api.service \
+  /etc/systemd/system/wordpress-manager-api.service
+sudo install -o root -g root -m 0644 \
+  /var/www/wordpress-manager/deploy/systemd/wordpress-manager-worker.service \
+  /etc/systemd/system/wordpress-manager-worker.service
+sudo systemctl daemon-reload
+sudo systemctl enable wordpress-manager-api.service wordpress-manager-worker.service
+```
+
+`enable` prepares boot-time startup; it does not need to start either unit
+before the first gated deployment.
+
+### 3. Grant only the restart privileges used by CI
+
+Use `command -v systemctl` on the server and create a sudoers drop-in with that
+absolute path. Example for the common `/usr/bin/systemctl` location:
+
+```text
+<deploy-user> ALL=(root) NOPASSWD: /usr/bin/systemctl restart wordpress-manager-worker.service
+<deploy-user> ALL=(root) NOPASSWD: /usr/bin/systemctl restart wordpress-manager-api.service
+```
+
+Validate with `sudo visudo -cf /etc/sudoers.d/wordpress-manager-deploy`.
+The unprivileged deploy user must also be able to run `systemctl is-active`
+for both units; this is normally allowed by systemd without sudo.
+
+### 4. Install the shared validated environment
+
+Generate secret values outside the repository:
 
 ```bash
 cd apps/api
 npm run secrets:generate
 ```
 
-Copy the output into your secrets manager / CI secrets. **Never commit secrets to git.**
-
-Rules:
-- `DIGITAL_CODE_ENCRYPTION_KEY` and `DIGITAL_CODE_HASH_KEY` — set both together; never rotate after real codes are imported
-- `CUSTOMER_TOKEN_HASH_KEY` — must not reuse `DIGITAL_CODE_HASH_KEY`
-- `CONNECTOR_ENCRYPTION_KEY` — required for WooCommerce publish/sync
-- `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` — at least 32 chars each, distinct from each other
-
-### 2. Provision Infrastructure
-
-- PostgreSQL 16 database with a **non-superuser app role** (least privilege)
-- Redis 7 with `appendonly yes` persistence
-- A TLS-terminating reverse proxy / load balancer in front of the API
-
----
-
-## Database Setup
+Store the resulting production values in
+`/var/www/wordpress-manager/api/.env`, owned by the service account and not by
+Git:
 
 ```bash
-# 1. Apply all 19 migrations (0000-0018)
-DATABASE_URL=<your-prod-url> npm run db:migrate --prefix apps/api
-
-# 2. Verify latest migration applied
-psql $DATABASE_URL -c "\dt" | grep customer_access_tokens
-
-# 3. Seed RBAC catalog (idempotent — safe to re-run)
-DATABASE_URL=<your-prod-url> npm run db:seed --prefix apps/api
+sudo chown wordpress-manager:wordpress-manager /var/www/wordpress-manager/api/.env
+sudo chmod 0640 /var/www/wordpress-manager/api/.env
 ```
 
-The seed step provisions all permission records and system roles added in Phases 20.5, 22, and 23. It is idempotent — running it multiple times is safe.
+The deploy user must remain in the `wordpress-manager` group so the SSH-run
+migration can read this file. No other users receive access.
 
----
+Both services import the complete `apps/api/src/config/env.ts` schema, so they
+must share the same validated file. Production essentials include:
 
-## Building the API
+- `NODE_ENV=production`, explicit non-wildcard `CORS_ORIGIN`
+- `DATABASE_URL`, `REDIS_URL`
+- `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` and their expiry settings
+- `CONNECTOR_ENCRYPTION_KEY` for signed WordPress command execution
+- `PASSWORD_RESET_HASH_KEY`, `SMTP_HOST`, `SMTP_FROM`; SMTP username/password
+  must be set together when authentication is used
+- per-purpose digital/customer token keys when those features are enabled
+- common runtime settings such as `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS`, and
+  `WP_HTTP_TIMEOUT_MS`
+
+Worker tuning variables (`WP_COMMAND_QUEUE_CONCURRENCY`, attempt/backoff,
+jitter, sweep interval/batch, and stale-sending threshold) have validated safe
+defaults. `PORT` may exist in the shared file, but the worker never creates an
+HTTP server or listens on it.
+
+## Automated deployment sequence
+
+On a push to `main`, GitHub Actions:
+
+1. Builds and audits API and Dashboard dependencies.
+2. Copies API `dist`, manifests, migrations, Dashboard assets, and the reviewed
+   systemd templates to the VPS.
+3. Runs `scripts/remote-deploy.sh` over SSH.
+4. Runs `npm ci --omit=dev` before any migration or restart.
+5. Runs `node -r dotenv/config dist/db/migrate.js` exactly once. Drizzle applies
+   unapplied journal entries in numeric order, including `0027` before `0028`.
+6. Only after migration success, restarts and checks the worker.
+7. Only after worker success, restarts and checks the API.
+
+The units do not run migrations in `ExecStartPre`, preventing duplicate or
+racing migration invocations.
+
+### Failure behavior
+
+The remote script uses `set -euo pipefail`:
+
+- Dependency-install failure: no migration and no restart.
+- Migration failure: non-zero deploy; neither service is restarted.
+- Worker restart or active-state failure: non-zero deploy; API is not restarted.
+- API restart or active-state failure: non-zero deploy.
+
+Artifacts are copied before the remote gate. Existing Node processes retain
+their already-loaded code if the install/migration gate fails, but the files on
+disk contain the attempted release. Repair or restore the on-disk release
+before any manual restart.
+
+## Process lifecycle and logs
+
+Both units send `SIGTERM` on stop. `TimeoutStopSec=20s` exceeds the application
+default `SHUTDOWN_TIMEOUT_MS=10000`, allowing the API to drain HTTP connections
+and the worker to stop consuming, drain in-flight BullMQ jobs, and close queue,
+Redis, and PostgreSQL connections. The worker uses `Restart=on-failure` with a
+five-second delay; an intentional `systemctl stop` is not restarted.
 
 ```bash
-cd apps/api
-npm ci
-npm run build          # outputs to dist/
+systemctl status wordpress-manager-api.service wordpress-manager-worker.service
+journalctl -u wordpress-manager-api.service -f
+journalctl -u wordpress-manager-worker.service -f
+curl -fsS https://<api-host>/health/live
+curl -fsS https://<api-host>/health
 ```
 
-Start with:
-```bash
-NODE_ENV=production \
-DATABASE_URL=... \
-REDIS_URL=... \
-JWT_ACCESS_SECRET=... \
-JWT_REFRESH_SECRET=... \
-CORS_ORIGIN=https://dashboard.example.com \
-  node dist/index.js
-```
+The worker has no HTTP health endpoint. Its deployment health signal is an
+active systemd state plus the `WP command worker started` log; operational
+monitoring should additionally alert on worker downtime and growing
+`failed`/`dead` command counts.
 
-Verify boot:
-- Logs show `PostgreSQL connection OK` and `Redis connection OK`
-- `GET /health` returns `{ "status": "ok" }`
+## Required non-production staging smoke (not yet performed)
 
----
+No separate staging VPS or staging store is currently available. The disposable
+WooCommerce E2E suite is automated pre-deployment evidence, not a real staging
+deployment. When staging exists, complete this checklist before production:
 
-## Building the Dashboard
-
-```bash
-cd apps/dashboard
-VITE_API_URL=https://api.example.com npm run build
-# Produces: dist/
-```
-
-Deploy `dist/` to any static host or CDN. Configure:
-- Long-lived cache on `/assets/*` (hashed filenames)
-- No-cache on `index.html`
-- SPA fallback: all non-asset 404s → `index.html`
-- `Referrer-Policy: no-referrer` header (required for customer portal token safety)
-
----
-
-## WordPress Connector (Per Customer Store)
-
-1. Upload and activate `plugins/wordpress-connector/saas-connector.zip` in the customer's WordPress admin.
-2. In the SaaS dashboard (Connection page), generate an API key — it is shown **once**.
-3. Paste the key into the plugin settings. The connection status should flip to **Connected**.
-4. Run a manual sync to verify products, orders, and customers import correctly.
-
----
-
-## Post-Deploy Smoke Test
-
-Run through the checklist in `deployment-checklist.md` §9 in order:
-
-1. Register owner → store auto-created
-2. Login / token refresh / logout
-3. Permission gating (Viewer vs Owner)
-4. Connect a store, sync, view dashboard
-5. Digital product smoke test (if keys configured)
-6. Customer portal smoke test (if `CUSTOMER_TOKEN_HASH_KEY` configured)
-7. Verify no cross-store data leakage
-8. Confirm no console errors in browser
-
----
-
-## Rolling Updates
-
-The API is stateless. Zero-downtime deploys:
-
-1. Deploy new API replicas alongside old ones (health check must pass before routing traffic)
-2. Drain old replicas (`SIGTERM` → wait `SHUTDOWN_TIMEOUT_MS` → `SIGKILL`)
-3. The dashboard is a static swap — update the CDN origin atomically
-
-Database migrations **must run before** the new API version starts receiving traffic if the migration adds columns referenced by the new code. Migration 0018 only adds an index (no schema change) — it is safe to run while old replicas are live.
-
----
+1. Install both units and deploy the API/worker with migrations through `0028`.
+2. Confirm `/health` and `/health/live`, API logs, and worker startup logs.
+3. Stop only the staging WordPress store.
+4. Submit one order-note create command with a stable UUID `idempotencyKey`.
+5. Confirm HTTP 503 reports `recoveryScheduled: true`, one command row exists,
+   and `next_attempt_at` is set.
+6. Resubmit the identical payload/key and confirm there is still one command.
+7. Restart WordPress and confirm the worker reaches `succeeded` without a
+   manual retry and creates exactly one WooCommerce note.
+8. Repeat the existing signed-request negative checks to confirm missing,
+   tampered, stale, and body-modified HMAC requests remain rejected.
+9. Send SIGTERM with `systemctl stop wordpress-manager-worker`; confirm
+   `Worker shutdown complete` and a clean exit.
+10. Start the worker again and confirm pending PostgreSQL/Redis-backed work is
+    preserved and completed.
 
 ## Rollback
 
-1. Revert the API container image to the previous version
-2. Revert the dashboard static files to the previous build
-3. Database rollbacks: not automated — assess case by case. Additive migrations (indexes, new tables) are generally safe to leave in place. If a migration added a column used by the old code, a compensating migration may be needed.
+Keep the previous known-good API and Dashboard artifacts available before a
+production deployment. For this release, migrations `0027` and `0028` are
+additive, so rollback leaves their columns and indexes in place.
+
+1. Stop the worker to halt new background attempts:
+   `sudo systemctl stop wordpress-manager-worker.service`.
+2. Restore the previous API `dist`, `package.json`, and `package-lock.json`, then
+   run `npm ci --omit=dev` in the API directory.
+3. Restore the previous Dashboard static build if it changed.
+4. Restart and verify the previous API service.
+5. If the previous release includes the worker, restart and verify it. If not,
+   leave the worker disabled; pending command rows remain durable for a later
+   compatible worker.
+6. Do not drop the `0027`/`0028` schema objects. No destructive down migration
+   is authored or required for the prior code.
+
+Database restoration is a separate operator decision. Take and verify a backup
+before any future destructive migration; this task does not add a backup gate.

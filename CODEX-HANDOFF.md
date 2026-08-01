@@ -107,7 +107,7 @@ Monorepo (npm workspaces). Counts below were generated from the current tree wit
 | **Schema** | `apps/api/src/db/schema/*.ts` | Drizzle table definitions | `wp-commands.ts`, etc. | — |
 | **E2E harness** | `tests/e2e/woocommerce/` | Disposable WP+WC+API+worker Docker stack; all flows + negative HMAC | `run.sh`, `docker-compose.yml`, `wc.php` | `npm run test:e2e:woocommerce` (`apps/api`) or `bash tests/e2e/woocommerce/run.sh` (repo root) |
 | **CI** | `.github/workflows/` | `deploy.yml` (build + audit gate), `e2e-woocommerce.yml` (connector/API PRs, nightly, manual) | — | GitHub Actions |
-| **Deploy scripts** | `scripts/` | `remote-deploy.sh` (migrate → restart **API only**), `remote-deploy.test.sh` (gate) | — | ops-run |
+| **Deploy config** | `deploy/systemd/`, `scripts/`, `.github/workflows/deploy.yml` | Repository-owned API + worker systemd units; install → migrate once → restart/check worker then API; executable failure-gate tests | — | GitHub Actions → SSH/rsync VPS |
 | **Audit docs** | `docs/product-audit/` | The 11 audit deliverables + evidence ledger | see §0 for staleness | — |
 | **Shared pkg** | `packages/shared` | README-only scaffold **[current]** | — | — |
 | **Workers app** | `apps/workers` | README-only scaffold; the real worker lives in `apps/api/src/worker.ts` **[current]** | — | — |
@@ -160,7 +160,8 @@ e6b4e91 feat(auth): implement secure password reset                 ← pre-exis
 | **Implemented** | worker + executor + retry classifier + sweeper; request fingerprint + 409; reload-persistent idempotency keys (7 surfaces); decimal-string refunds; password reset; the full audited product surface (catalog/orders/coupons/customers/reviews/digital/portal) |
 | **Runtime-verified (local)** | API boot + `/health` + `/health/live`; migrations from empty DB through `0028`; **API 453/453**; **Dashboard 9/9**; worker boot + graceful SIGTERM (exit 0); password reset via Mailpit + browser (RV-13/14) |
 | **E2E-verified (disposable WooCommerce)** | **56/56** flows incl. E2E-15 (decimal refund), E2E-17 (automatic worker recovery, no duplicate action), E2E-21 (reload-resubmit dedup + 409 + new-key second action); HMAC `ENFORCED_AND_NEGATIVE_TESTED`; cleanup 0/0/0 |
-| **Production-deployed** | **NONE of the reliability work.** No tracked deploy config starts the worker (see §6). `origin/main` is behind; nothing merged. |
+| **Repository deployment-ready** | ✅ **DONE** — tracked systemd API/worker units, direct service restart/state checks, migrate-once gate, rollback/install docs, automated failure tests. |
+| **Real staging / production-deployed** | **NONE of the reliability work.** No staging VPS/store exists; PR #4 is not merged; no deployment was performed. |
 | **Still unverified** | live-gateway money movement; customer/review/shipping/tax/gateway config **writes** against a real store; variations; media sideload; deletion propagation; large-sync behavior at scale |
 
 ### Latest real results [current — verified from files/commands this session]
@@ -195,6 +196,7 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 | Inbound/outbound negative HMAC tests | missing/tampered/stale/modified-body → 401 both directions | RV-16 | `14e9330` | ✅ DONE | replay within 300 s accepted by design (idempotency stops side-effects) |
 | Exact decimal-string refunds | `lib/money.ts` integer cents; string boundary; no float/epsilon | RV-18; E2E-15; API suite | `245156e` | ✅ DONE | — |
 | WordPress command worker | bootable `worker.ts`; shared executor; graceful SIGTERM | RV-17; worker boot exit 0 | `f67a411` | ✅ DONE (impl+local) | **not production-deployed** (§6) |
+| VPS worker deployment readiness | separate systemd API/worker units; worker auto-restart; shared validated env; install→migrate once→worker/API restart+state gates | `remote-deploy.test.sh`; §6; `DEPLOYMENT_GUIDE.md` | `chore(deploy): run WordPress command worker` | ✅ **REPOSITORY DONE** | real staging smoke + production installation/deploy remain PENDING |
 | Retry classifier / backoff | transient (net/timeout/408/429/502/503/504) → bounded exp backoff + jitter; permanent + 409 never retried | `wp-commands.retry.test.ts` (21/21) | `f67a411` | ✅ DONE | — |
 | Stale-command sweeper | BullMQ Job Scheduler; due retries + stale in-flight re-claimed | RV-17; executor tests | `f67a411` | ✅ DONE | covers `wp_commands` only, **not** `sync_jobs` (F-P1-04) |
 | Automatic offline recovery | WP down → failed+scheduled → WP up → auto-`succeeded`, note applied once | E2E-17 | `f67a411` | ✅ DONE | — |
@@ -224,30 +226,40 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 |----------|------------------|
 | Works locally? | Yes — API boots, both health endpoints, 453/453, dashboard 9/9, worker boots + graceful SIGTERM. |
 | Works in disposable E2E? | Yes — 56/56, HMAC enforced, cleanup 0/0/0. |
-| Pushed? | Yes — `feat/wp-command-reliability` @ `4a7db76`; **PR #4 open**. |
+| Repository deployment readiness? | ✅ **DONE** — tracked systemd API/worker units, migrate-once fail gate, service-state checks, install/rollback docs, executable deploy tests. |
+| Pushed? | `feat/wp-command-reliability`; **PR #4 open**. |
 | Merged? | **No.** |
-| Deployed (staging/prod)? | **No.** |
+| Real staging smoke? | **PENDING** — no separate staging VPS or staging store is available. Disposable E2E is not staging proof. |
+| Production-deployed? | **PENDING** — no merge, server connection, or deployment was performed. |
 
-**What production/staging currently starts** (from tracked config):
+**Verified deployment platform:** GitHub Actions builds and deploys over SSH/rsync
+to a self-managed Linux VPS under `/var/www/wordpress-manager`. A push to `main`
+automatically enters the production deployment steps. Render is not the active
+tracked platform; the local `render.yaml` remains untracked and unmodified.
 
-| Component | Started in prod today? | Evidence |
-|-----------|:----------------------:|----------|
-| API | Yes | `scripts/remote-deploy.sh` runs the migration then `restart-manager-api` (external) which starts `node dist/index.js`; `render.yaml` (untracked) `startCommand: npm start` |
-| **Worker** | **NO** | No tracked config runs `node dist/worker.js`. `deploy.yml` only **builds**. `render.yaml` defines **no** worker service. ⇒ automatic command recovery would **not run in production**. |
-| Redis | Assumed external (`REDIS_URL`) | required by API + worker; not provisioned by tracked config |
-| Migrations | Yes (gated) | `remote-deploy.sh`: `node -r dotenv/config dist/db/migrate.js` under `set -euo pipefail`; on non-zero the API is **not** restarted |
+| Component | Repository-owned configuration | Actual runtime state |
+|-----------|--------------------------------|----------------------|
+| API | `wordpress-manager-api.service` → `node dist/index.js`; SIGTERM drain; journald + `service=api` | production installation/deploy unverified |
+| Worker | `wordpress-manager-worker.service` → `node dist/worker.js`; no HTTP port; `Restart=on-failure`; SIGTERM drain; journald + `service=worker` | staging + production PENDING |
+| Redis/PostgreSQL | external shared URLs from the same server-side `.env` | not provisioned by Git |
+| Migrations | `remote-deploy.sh`: install → `node -r dotenv/config dist/db/migrate.js` exactly once → restart/check worker → restart/check API | `0027`/`0028` staging/prod application PENDING |
 
-**Worker deployment facts:**
+**Fail-safe behavior:** `set -euo pipefail` stops on install or migration error;
+a failed migration restarts neither process. A worker restart/active-state failure
+fails the deployment before the API restart. The previous untracked
+`/usr/local/bin/restart-manager-api` helper is no longer a dependency; operators
+must explicitly install the reviewed units and narrowly scoped systemctl sudoers
+rules before any merge to `main`.
 
-- Build once: `npm --prefix apps/api run build` → `dist/worker.js`.
-- Start: `node dist/worker.js` (or `npm --prefix apps/api run worker:start`) as its own long-lived process. **No exposed port.**
-- **Required shared env (same values as the API):** `DATABASE_URL`, `REDIS_URL`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `CONNECTOR_ENCRYPTION_KEY` (needed to decrypt the connector key for signing).
-- **New worker tunables (all have safe defaults):** `WP_COMMAND_QUEUE_CONCURRENCY`, `WP_COMMAND_MAX_ATTEMPTS`, `WP_COMMAND_RETRY_BASE_MS`, `WP_COMMAND_RETRY_MAX_MS`, `WP_COMMAND_RETRY_JITTER_RATIO`, `WP_COMMAND_SWEEP_INTERVAL_MS`, `WP_COMMAND_STALE_SENDING_MS`, `WP_COMMAND_SWEEP_BATCH`.
-- **Migration deployment:** `0027` then `0028` must apply (in order) before or with the API/worker that depends on them. Fresh-DB apply verified through `0028`.
-- **Rollback concern:** `0028` adds a nullable `request_fingerprint` column (additive, safe). `0027` adds `next_attempt_at` + indexes (additive). No destructive down-migrations authored — rolling *back* code while leaving columns is safe; rolling back the columns is not scripted.
-- **Tracked deployment files that need changes to ship the worker:** `.github/workflows/deploy.yml` (build-only today), `scripts/remote-deploy.sh` (starts API only), `docs/DEPLOYMENT_GUIDE.md` (documents `node dist/index.js` alone). The untracked `render.yaml` also lacks a worker service (see §9/§13).
+Both services read `/var/www/wordpress-manager/api/.env`, so the worker receives
+the same validated `DATABASE_URL`, `REDIS_URL`, JWT settings,
+`CONNECTOR_ENCRYPTION_KEY`, production config guards, and common timeouts as the
+API. Worker `WP_COMMAND_*` values retain validated defaults. `PORT` may be in the
+shared env but worker code never starts an HTTP listener.
 
-> **Do not claim the worker is production-ready** merely because local E2E passed. E2E ⇒ the code path works in a disposable stack; it does **not** prove a production process runs the worker.
+> Repository deployment readiness is DONE; real staging smoke and production
+> deployment remain PENDING. The disposable E2E harness is automated
+> pre-deployment evidence only.
 
 ---
 
@@ -259,7 +271,7 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 
 #### TASK-A1 — Get PR #4 through CI and merge
 - **Priority:** P0 · **Area:** release
-- **Current behavior:** PR #4 open; not merged; CI status unverified from here.
+- **Current behavior:** PR #4 open and green before the deployment-readiness commit; not merged. Reconfirm the rerun after every push.
 - **User impact:** reliability work not on `main`.
 - **Evidence:** §4 Git table.
 - **Files:** none (review/merge).
@@ -275,24 +287,23 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 
 #### TASK-A2 — Deploy the worker as a separate process
 - **Priority:** P0 · **Area:** ops/reliability
-- **Current behavior:** no tracked config starts the worker (§6).
-- **User impact:** without it, transient WP failures never auto-recover in prod — the headline of this branch is inert.
-- **Evidence:** §6.
-- **Worker work:** add a worker process to the deploy target (Render worker service / a second systemd unit / PM2 process).
-- **Files likely to change:** `scripts/remote-deploy.sh`, `.github/workflows/deploy.yml`, `docs/DEPLOYMENT_GUIDE.md`, and the deployment config (see TASK-A3 re: `render.yaml`).
-- **Migration:** ensure `0027`+`0028` applied. **New env:** worker shares API env + `WP_COMMAND_*` (defaults fine). **Deploy impact:** a new always-on process. **Security:** worker needs `CONNECTOR_ENCRYPTION_KEY`; keep queue payload `{ commandId }` only.
-- **Tests:** staging smoke (TASK-A4). · **E2E:** none new.
-- **Acceptance:** staging runs API **and** worker; `wp_commands` in `failed` with `next_attempt_at` recover to `succeeded` without manual retry.
+- **Current behavior:** ✅ **REPOSITORY READINESS DONE** — explicit systemd API/worker units, worker auto-restart/SIGTERM, shared env, migrate-once gate, state checks, tests, install/rollback documentation (§6).
+- **User impact:** the deploy path is ready to run automatic recovery once the reviewed units are installed and a deployment is explicitly approved.
+- **Evidence:** `bash scripts/remote-deploy.test.sh`; full automated suite; `docs/DEPLOYMENT_GUIDE.md`.
+- **Remaining runtime work:** real staging smoke and production installation/deployment are PENDING; no staging target currently exists.
+- **Migration:** `0027` then `0028` before restarts. **Env:** shared API env + `WP_COMMAND_*` defaults. **Security:** queue payload remains `{ commandId }` only.
+- **Tests:** repository gate DONE; disposable E2E evidence DONE; real staging smoke remains TASK-A4.
+- **Acceptance:** repository portion met. Runtime acceptance requires staging API + worker and automatic recovery proof.
 - **Dependencies:** TASK-A1. · **Complexity:** M.
 - **DoD:** worker process is part of the tracked deploy path and documented.
 - **Non-goals:** do not move webhooks/sync/fulfilment onto the worker here (that's Phase B/G).
 
 #### TASK-A3 — Complete/replace `render.yaml` (or the chosen platform config) with a worker service + full env
 - **Priority:** P1 · **Area:** ops
-- **Current behavior:** untracked `render.yaml` defines only the API web service, `plan: free`, and omits production-required secrets (e.g. `PASSWORD_RESET_HASH_KEY` — mandatory in prod per `env.ts:290`, SMTP for reset delivery). It is **not committed** by this handoff for exactly these reasons.
-- **Files:** `render.yaml` (or platform equivalent).
-- **Migration/env:** enumerate all prod-required env (see §11). **Deploy impact:** defines both services.
-- **Acceptance:** config declares API + worker, correct health path (`/health/live` exists), and every prod-required secret; boot succeeds in staging.
+- **Current behavior:** ✅ **PLATFORM DECISION DONE** — real tracked deployment is an SSH/rsync Linux VPS, so repository-owned systemd units are the platform config. The incomplete local `render.yaml` is not authoritative and remains untracked/unmodified.
+- **Files:** `deploy/systemd/*.service`, `docs/DEPLOYMENT_GUIDE.md`.
+- **Migration/env:** full shared validated env documented; secrets remain server-side.
+- **Acceptance:** tracked config declares separate API + worker processes; real staging boot remains PENDING.
 - **Dependencies:** TASK-A2. · **Complexity:** S–M.
 - **DoD:** a reviewed, complete deployment config exists on `main`.
 - **Non-goals:** never commit real secret values.
@@ -566,19 +577,26 @@ Additional rate-limit / digital / customer-link / dashboard-cache variables exis
 
 ## 13. Recommended First Codex Task
 
-**State [current]:** reliability commits are **pushed** (`feat/wp-command-reliability` @ `4a7db76`) and **PR #4 is open**, but **not merged and not deployed**, and **no tracked config starts the worker**.
+**State [current]:** reliability and repository-side deployment-readiness changes
+are on `feat/wp-command-reliability`; PR #4 is open, not merged, and nothing was
+deployed. The tracked VPS path now defines separate systemd API/worker services
+and a tested migrate-once restart gate. No real staging VPS/store exists.
 
-⇒ **Recommended first task: TASK-A2 — deploy the worker as a separate process (with TASK-A3 config + TASK-A1 merge as its immediate frame).** Do **not** start a product-editor/sync task before the worker actually runs where the commands run.
+⇒ **Recommended next task when infrastructure is available: TASK-A4 — install
+the reviewed units on a non-production staging VPS and run the real-store
+automatic-recovery/SIGTERM checklist.** Do not use production as staging.
 
-- **Goal:** the deploy path starts **both** the API and the worker, with `0027`/`0028` applied, so automatic command recovery runs wherever the API runs.
-- **Files to read first:** `scripts/remote-deploy.sh`, `.github/workflows/deploy.yml`, `docs/DEPLOYMENT_GUIDE.md`, `apps/api/src/worker.ts`, `apps/api/package.json` (scripts), `render.yaml` (untracked — read, don't rely on), this file §6/§11.
-- **Files likely to change:** `scripts/remote-deploy.sh`, `.github/workflows/deploy.yml`, `docs/DEPLOYMENT_GUIDE.md`, the deployment config (new complete `render.yaml`/platform equivalent), and `CODEX-HANDOFF.md` (mark A2 done).
-- **Tests:** staging smoke reproducing E2E-17 (WP down → command scheduled → WP up → auto-`succeeded`); confirm worker graceful SIGTERM.
-- **Acceptance:** a staging environment demonstrably runs the worker; a transient failure recovers with no manual retry; no secrets committed.
-- **Non-goals:** moving webhooks/sync/fulfilment onto the worker; any product/sync feature work; merging or deploying to **production** without user approval.
-- **Suggested commit message:** `chore(deploy): run the wp-command worker as a managed process`
+- **Prerequisite:** provision a genuinely isolated staging VPS/store and operator access.
+- **Procedure:** follow `docs/DEPLOYMENT_GUIDE.md` staging checklist: migrations
+  through `0028`, API health, worker startup, WordPress outage, stable-key note,
+  one command/action, HMAC negatives, worker SIGTERM/restart, pending-work preservation.
+- **Acceptance:** transient WordPress failure recovers exactly once without a
+  manual retry and the worker exits gracefully on staging.
+- **Production:** install/review server assumptions separately; merging to
+  `main` auto-deploys, so merge only after explicit approval.
+- **Non-goals:** no product/sync backlog work and no production-as-staging shortcut.
 
-> If, when you start, the state has changed: (a) if the commits are **not** pushed → finish verification (§10), push the branch, open a PR; (b) if pushed **and** deployed → begin the highest-priority **sync/data-integrity** task (TASK-B2 stale-sync sweeper).
+> Disposable WooCommerce E2E is pre-deployment evidence, not real staging proof.
 
 ---
 

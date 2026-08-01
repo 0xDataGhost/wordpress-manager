@@ -24,9 +24,15 @@ Express API (Node 22, stateless)
         ├── PostgreSQL 16
         ├── Redis 7
         └── HTTPS → WordPress Connector Plugin → WooCommerce
+WP-command Worker (Node 22, no HTTP port)
+        ├── PostgreSQL 16
+        ├── Redis 7 / BullMQ
+        └── HTTPS → WordPress Connector Plugin → WooCommerce
 ```
 
-- The API is the only stateful service. It can be scaled horizontally (multiple replicas share the same DB + Redis).
+- API and worker are separate long-lived systemd services sharing PostgreSQL,
+  Redis, and the validated API environment. The Node processes are stateless;
+  durable command/retry state lives in PostgreSQL and Redis.
 - The dashboard is a static build (`apps/dashboard/dist/`) that can be served from any CDN.
 - The WordPress connector plugin lives inside each customer's WordPress installation and calls back to the API.
 
@@ -45,6 +51,9 @@ CONNECTOR_ENCRYPTION_KEY=<64-hex>              # for publish + WooCommerce sync
 DIGITAL_CODE_ENCRYPTION_KEY=<64-hex>           # for digital code import/reveal
 DIGITAL_CODE_HASH_KEY=<strong-random>          # must be set together with ENCRYPTION_KEY
 CUSTOMER_TOKEN_HASH_KEY=<strong-random>        # for customer self-service portal
+PASSWORD_RESET_HASH_KEY=<strong-random>        # mandatory in production
+SMTP_HOST=<smtp-host>                           # mandatory in production
+SMTP_FROM=<from-address>                        # mandatory in production
 VITE_API_URL=https://api.example.com           # baked into dashboard at build time
 ```
 
@@ -63,6 +72,7 @@ Generate all secrets: `npm run secrets:generate` (in `apps/api`). Prints ready-t
 | Service | Default Port | Override |
 |---------|-------------|---------|
 | API | 4000 | `PORT` |
+| WP-command worker | none | no HTTP listener |
 | Dashboard (static) | CDN / 80+443 | — |
 | PostgreSQL | 5432 | in `DATABASE_URL` |
 | Redis | 6379 | in `REDIS_URL` |
@@ -120,4 +130,8 @@ Configure your load balancer to:
 
 ## Graceful Shutdown
 
-The API responds to `SIGTERM` by stopping new connections and draining in-flight requests. Allow at least `SHUTDOWN_TIMEOUT_MS` (default 10 000 ms) between sending `SIGTERM` and `SIGKILL`.
+The API responds to `SIGTERM` by stopping new connections and draining in-flight
+requests. The worker stops consuming, drains in-flight BullMQ jobs, and closes
+queue/Redis/PostgreSQL connections. Allow at least `SHUTDOWN_TIMEOUT_MS`
+(default 10 000 ms) between `SIGTERM` and `SIGKILL`; the tracked systemd units
+allow 20 seconds. See `docs/DEPLOYMENT_GUIDE.md` for installation and rollback.
