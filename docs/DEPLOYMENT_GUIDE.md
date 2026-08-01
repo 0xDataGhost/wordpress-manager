@@ -125,8 +125,10 @@ must share the same validated file. Production essentials include:
 - `DATABASE_URL`, `REDIS_URL`
 - `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` and their expiry settings
 - `CONNECTOR_ENCRYPTION_KEY` for signed WordPress command execution
-- `PASSWORD_RESET_HASH_KEY`, `SMTP_HOST`, `SMTP_FROM`; SMTP username/password
-  must be set together when authentication is used
+- `PASSWORD_RESET_HASH_KEY` in every production environment and
+  `PASSWORD_RESET_EMAIL_ENABLED=false` until delivery is intentionally enabled
+- `SMTP_HOST`, `SMTP_FROM` only when `PASSWORD_RESET_EMAIL_ENABLED=true`;
+  SMTP username/password must be set together when authentication is used
 - per-purpose digital/customer token keys when those features are enabled
 - common runtime settings such as `LOG_LEVEL`, `SHUTDOWN_TIMEOUT_MS`, and
   `WP_HTTP_TIMEOUT_MS`
@@ -135,6 +137,11 @@ Worker tuning variables (`WP_COMMAND_QUEUE_CONCURRENCY`, attempt/backoff,
 jitter, sweep interval/batch, and stale-sending threshold) have validated safe
 defaults. `PORT` may exist in the shared file, but the worker never creates an
 HTTP server or listens on it.
+
+Both systemd units read this same inventory. The worker ignores the reset-email
+flag operationally, while the API fails closed: disabled forgot-password calls
+perform no account lookup, token persistence, or email attempt and return a
+typed `PASSWORD_RESET_EMAIL_DISABLED` 503 suitable for the Dashboard.
 
 ## Automated deployment sequence
 

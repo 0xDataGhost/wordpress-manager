@@ -4,8 +4,8 @@ import { env, isEmailConfigured, isProduction } from "../config/env";
 /**
  * Minimal transactional-email adapter (F-P0-01).
  *
- * Primary path: a real SMTP transport (nodemailer) when SMTP_* is configured —
- * which is MANDATORY in production (config/env.ts fails boot without it).
+ * Primary path: a real SMTP transport (nodemailer) when SMTP_* is configured.
+ * It is mandatory whenever PASSWORD_RESET_EMAIL_ENABLED=true.
  * Fallback: nodemailer's built-in `jsonTransport` — a REAL nodemailer transport
  * that serialises the message instead of sending it — is allowed ONLY in
  * development/test so those flows work without an SMTP server. Production never
@@ -33,8 +33,9 @@ function getTransport(): Transporter {
     return transporter;
   }
 
-  // Not configured. In production this is unreachable (the boot guard requires
-  // SMTP_HOST + SMTP_FROM), but fail loudly rather than ever using jsonTransport.
+  // Not configured. In production enabled mode cannot reach this because the
+  // boot guard requires SMTP_HOST + SMTP_FROM. Fail loudly rather than ever
+  // using jsonTransport in production if another caller invokes the adapter.
   if (isProduction) {
     throw new Error(
       "SMTP is not configured in production; refusing the jsonTransport fallback.",

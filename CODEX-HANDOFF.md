@@ -11,7 +11,7 @@ Written 2026-08-01. Every fact below was verified against the **current reposito
 
 | # | Discrepancy | Authoritative source | Notes |
 |---|-------------|----------------------|-------|
-| D1 | `docs/product-audit/EXECUTIVE-SUMMARY.md` is dated **2026-07-28 @ `ab2f729`** and predates the reliability work — it still says "no background worker", "393/393 tests", "26 migrations", "P1 = 17". | **Current code** + the updated docs (FUNCTIONAL-FINDINGS, RUNTIME-VERIFICATION, EVIDENCE-LEDGER, MVP-REMEDIATION-PLAN, SYNC-AUDIT, WOOCOMMERCE-E2E-RESULTS, AUDIT-SCORECARD). | The worker now exists (F-P1-16), the suite is **453/453**, there are **29 migrations** (through `0028`), open **P1 = 16**. Treat EXECUTIVE-SUMMARY's *reliability* statements as historical; its *product backlog* (shipping, product editor, coupons, team, multi-store, sync) is still valid. |
+| D1 | `docs/product-audit/EXECUTIVE-SUMMARY.md` is dated **2026-07-28 @ `ab2f729`** and predates the reliability work — it still says "no background worker", "393/393 tests", "26 migrations", "P1 = 17". | **Current code** + this handoff. | The worker now exists (F-P1-16), the suite is **459/459**, there are **29 migrations** (through `0028`), and reset email can fail closed until SMTP is installed. Treat the audit docs' older mandatory-SMTP/count statements as historical enabled-mode evidence. |
 | D2 | `docs/PRODUCT_OVERVIEW.md` / `docs/product-overview.html` (untracked) claim **"v1.0.0 · feature-complete, pilot-ready"**. | **Audit** (`EXECUTIVE-SUMMARY.md`): verdict **ALPHA**, ~45% core complete, **not** pilot-ready; **0** WooCommerce round-trips were verified in the original audit (later closed by the repo-owned E2E harness, RV-15/16). | The overview is a product-vision document; its status line is aspirational/inflated. Do not rely on it for engineering status. |
 | D3 | `FUNCTIONAL-FINDINGS.md` still lists **F-P1-09** ("refund idempotency key is optional → double-refund window") in the P1 table. | **Current code**: `apps/api/src/modules/orders/orders.schemas.ts` now makes the refund `idempotencyKey` **required** (part of F-P1-19). | F-P1-09 is **resolved by F-P1-19**; treat it as closed. |
 | D4 | EXECUTIVE-SUMMARY top-10 says **P1 = 17**. | **FUNCTIONAL-FINDINGS.md "Counts"** (current): open **P1 = 16**. | Net of F-P1-16 done, F-P1-18/19 fixed, and two new findings from the closure re-trace. |
@@ -158,7 +158,7 @@ e6b4e91 feat(auth): implement secure password reset                 ← pre-exis
 | Bucket | Items |
 |--------|-------|
 | **Implemented** | worker + executor + retry classifier + sweeper; request fingerprint + 409; reload-persistent idempotency keys (7 surfaces); decimal-string refunds; password reset; the full audited product surface (catalog/orders/coupons/customers/reviews/digital/portal) |
-| **Runtime-verified (local)** | API boot + `/health` + `/health/live`; migrations from empty DB through `0028`; **API 453/453**; **Dashboard 9/9**; worker boot + graceful SIGTERM (exit 0); password reset via Mailpit + browser (RV-13/14) |
+| **Runtime-verified (local)** | API boot + `/health` + `/health/live`; migrations from empty DB through `0028`; **API 459/459** against disposable PostgreSQL/Redis; **Dashboard 11/11**; worker boot + graceful SIGTERM (exit 0); enabled password reset via Mailpit + browser (RV-13/14); disabled reset-email gate has no lookup/token/mail side effects |
 | **E2E-verified (disposable WooCommerce)** | **56/56** flows incl. E2E-15 (decimal refund), E2E-17 (automatic worker recovery, no duplicate action), E2E-21 (reload-resubmit dedup + 409 + new-key second action); HMAC `ENFORCED_AND_NEGATIVE_TESTED`; cleanup 0/0/0 |
 | **Repository deployment-ready** | ✅ **DONE** — tracked systemd API/worker units, direct service restart/state checks, migrate-once gate, rollback/install docs, automated failure tests. |
 | **Real staging / production-deployed** | **NONE of the reliability work.** No staging VPS/store exists; PR #4 is not merged; no deployment was performed. |
@@ -176,6 +176,7 @@ e6b4e91 feat(auth): implement secure password reset                 ← pre-exis
 | E2E stack versions | WordPress **7.0.2** / WooCommerce **10.9.4** / connector **1.0.1** | WOOCOMMERCE-E2E-RESULTS.md |
 | Worker boot/shutdown | started → SIGTERM → "Worker shutdown complete" → **exit 0** | boot test from `f67a411` |
 | Password reset | ✅ DONE, RUNTIME_VERIFIED (RV-13/14) | EVIDENCE-LEDGER |
+| Password-reset email feature gate | ✅ DONE — `PASSWORD_RESET_EMAIL_ENABLED=false` fails closed with identical typed 503 before lookup/token/mail; production reset HMAC key remains mandatory; SMTP required only when enabled | API config/auth tests + Dashboard tests |
 | Refund decimal money | ✅ DONE (F-P1-18 / RV-18) | integer-cents end-to-end |
 | Idempotency / fingerprint | ✅ data-integrity DONE (F-P1-19 / RV-19) | fingerprint + 409 + reload-persistent keys |
 | Automatic command recovery | ✅ DONE for WP-command path (F-P1-16 / RV-17) | E2E-17 |
@@ -190,7 +191,7 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 
 | Area | What was implemented | Evidence | Commit | Status | Remaining limitation |
 |------|----------------------|----------|--------|--------|----------------------|
-| Secure forgot/reset password | atomic token claim + password change + session revoke; prod fails boot without SMTP | RV-13/14; API suite | `e6b4e91` | ✅ DONE | email delivery is best-effort fire-and-forget (tied to worker; not yet on a durable queue) |
+| Secure forgot/reset password | atomic token claim + password change + session revoke; dedicated key always required; email disabled fail-closed or enabled with mandatory SMTP | RV-13/14; API suite | `e6b4e91` + current feature-gate commit | ✅ DONE | enabled delivery remains best-effort fire-and-forget |
 | Real SMTP verification | Mailpit catcher + full browser forgot→reset→login | RV-13/14 | `e6b4e91` | ✅ DONE | verified in disposable env only |
 | Reusable WooCommerce E2E harness | disposable WP+WC+API+worker Docker stack, fail-closed, trap teardown | RV-15/16; 56/56 | `14e9330` | ✅ DONE | not part of per-commit unit run (CI: connector/API PRs, nightly, manual) |
 | Inbound/outbound negative HMAC tests | missing/tampered/stale/modified-body → 401 both directions | RV-16 | `14e9330` | ✅ DONE | replay within 300 s accepted by design (idempotency stops side-effects) |
@@ -200,10 +201,10 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 | Retry classifier / backoff | transient (net/timeout/408/429/502/503/504) → bounded exp backoff + jitter; permanent + 409 never retried | `wp-commands.retry.test.ts` (21/21) | `f67a411` | ✅ DONE | — |
 | Stale-command sweeper | BullMQ Job Scheduler; due retries + stale in-flight re-claimed | RV-17; executor tests | `f67a411` | ✅ DONE | covers `wp_commands` only, **not** `sync_jobs` (F-P1-04) |
 | Automatic offline recovery | WP down → failed+scheduled → WP up → auto-`succeeded`, note applied once | E2E-17 | `f67a411` | ✅ DONE | — |
-| Stable operation idempotency keys | reload-persistent sessionStorage store; bounded + TTL; all 7 create surfaces; refund key required | Dashboard 9/9; E2E-21 | `4a7db76` | ✅ DONE (all 7) | keys are per store+operation+target/draft |
+| Stable operation idempotency keys | reload-persistent sessionStorage store; bounded + TTL; all 7 create surfaces; refund key required | Dashboard suite; E2E-21 | `4a7db76` | ✅ DONE (all 7) | keys are per store+operation+target/draft |
 | Canonical request fingerprints | SHA-256 via `fast-json-stable-stringify`; store-scoped; redacted/omitted | API suite; `request-fingerprint.test.ts` | `4a7db76` | ✅ DONE | — |
 | Same-key/different-payload 409 | typed `IDEMPOTENCY_KEY_REUSE` | `wp-commands.idempotency.test.ts`; E2E-21 | `4a7db76` | ✅ DONE | — |
-| Reload-persistent Dashboard operation keys | survive retries/remount/reload; clear on terminal/cancel/new-action | Dashboard 9/9; E2E-21 | `4a7db76` | ✅ DONE | — |
+| Reload-persistent Dashboard operation keys | survive retries/remount/reload; clear on terminal/cancel/new-action | Dashboard suite; E2E-21 | `4a7db76` | ✅ DONE | — |
 | Recovery UX coverage | "scheduled for automatic retry" + `nextAttemptAt` + resubmit disabled + warned new-action | DOM recovery test | `4a7db76` | 🟡 **PARTIAL (1 / 7)** | ships on **`OrderWpNotesCard` only**; the other 6 surfaces (refund, coupon, review reply, variation, taxonomy, product publish) are **duplicate-proof but silent** — see TASK-A6 |
 
 **Recovery-UX coverage (exact) [current — verified by grep of each component]:**
@@ -224,13 +225,23 @@ Every DONE item cites a test/E2E/commit. Statuses are honest — partial UX cove
 
 | Question | Answer [current] |
 |----------|------------------|
-| Works locally? | Yes — API boots, both health endpoints, 453/453, dashboard 9/9, worker boots + graceful SIGTERM. |
+| Works locally? | Yes — API boots, both health endpoints, 459/459, dashboard 11/11, worker boots + graceful SIGTERM. |
 | Works in disposable E2E? | Yes — 56/56, HMAC enforced, cleanup 0/0/0. |
 | Repository deployment readiness? | ✅ **DONE** — tracked systemd API/worker units, migrate-once fail gate, service-state checks, install/rollback docs, executable deploy tests. |
 | Pushed? | `feat/wp-command-reliability`; **PR #4 open**. |
 | Merged? | **No.** |
 | Real staging smoke? | **PENDING** — no separate staging VPS or staging store is available. Disposable E2E is not staging proof. |
-| Production-deployed? | **PENDING** — no merge, server connection, or deployment was performed. |
+| Production-deployed? | **PENDING** — server preparation only; no merge, application deployment, migration, or supervisor cutover was performed. |
+
+**Production preparation [2026-08-01]:** no application deployment or
+migration occurred. A verified PostgreSQL custom backup and immutable current
+release rollback archive exist on-host and off-host. The `wordpress-manager`
+identity/directories and both reviewed systemd units are installed; units are
+enabled but inactive, and scoped restart sudoers rules are installed. The
+current API remains healthy under root PM2 and the worker remains absent. SMTP
+is intentionally deferred; the production `.env` is prepared with the disabled
+feature flag and a purpose-specific reset HMAC key, but supervisor cutover is
+still pending.
 
 **Verified deployment platform:** GitHub Actions builds and deploys over SSH/rsync
 to a self-managed Linux VPS under `/var/www/wordpress-manager`. A push to `main`
@@ -239,8 +250,8 @@ tracked platform; the local `render.yaml` remains untracked and unmodified.
 
 | Component | Repository-owned configuration | Actual runtime state |
 |-----------|--------------------------------|----------------------|
-| API | `wordpress-manager-api.service` → `node dist/index.js`; SIGTERM drain; journald + `service=api` | production installation/deploy unverified |
-| Worker | `wordpress-manager-worker.service` → `node dist/worker.js`; no HTTP port; `Restart=on-failure`; SIGTERM drain; journald + `service=worker` | staging + production PENDING |
+| API | `wordpress-manager-api.service` → `node dist/index.js`; SIGTERM drain; journald + `service=api` | unit installed/enabled/inactive; current release still healthy under PM2; cutover PENDING |
+| Worker | `wordpress-manager-worker.service` → `node dist/worker.js`; no HTTP port; `Restart=on-failure`; SIGTERM drain; journald + `service=worker` | unit installed/enabled/inactive; current release has no worker artifact; PR deployment PENDING |
 | Redis/PostgreSQL | external shared URLs from the same server-side `.env` | not provisioned by Git |
 | Migrations | `remote-deploy.sh`: install → `node -r dotenv/config dist/db/migrate.js` exactly once → restart/check worker → restart/check API | `0027`/`0028` staging/prod application PENDING |
 
@@ -318,7 +329,7 @@ Dependency-ordered. Findings reconciled against **current** code (not blindly co
 - **Non-goals:** full observability stack (Phase G).
 
 #### TASK-A5 — (verification) Confirm final verification is complete
-- **Priority:** P1 · Already executed this session: migrations from empty DB through `0028`, 453/453, 9/9, 56/56, worker boot+SIGTERM, `git diff --check` clean, cleanup 0/0/0. If any is stale on the merge commit, re-run §10. · **Complexity:** S.
+- **Priority:** P1 · Latest: migrations through `0028`, API 459/459 against disposable PostgreSQL/Redis, Dashboard 11/11, WooCommerce E2E 56/56 on the preceding deployment commit, worker boot+SIGTERM, cleanup clean. Re-run affected checks on the merge commit. · **Complexity:** S.
 
 #### TASK-A6 — Recovery-UX parity via a shared hook (non-blocking)
 - **Priority:** P2 (product follow-up; **does not block** the branch)
@@ -491,12 +502,12 @@ cd apps/api && npm run db:seed
 # ── API checks (apps/api) ──
 cd apps/api && npm run typecheck
 cd apps/api && npm run lint
-cd apps/api && npm run test            # expect 453/453
+cd apps/api && npm run test            # expect 459/459
 
 # ── Dashboard checks (apps/dashboard) ──
 cd apps/dashboard && npm run lint
 cd apps/dashboard && npm run build
-cd apps/dashboard && npm run test      # expect 9/9 (vitest)
+cd apps/dashboard && npm run test      # expect 11/11 (vitest)
 
 # ── Worker boot + graceful shutdown (apps/api; needs DB + Redis + env) ──
 cd apps/api && npm run worker          # logs "WP command worker started"; SIGTERM → "Worker shutdown complete", exit 0
@@ -536,8 +547,9 @@ Full schema: `apps/api/src/config/env.ts` (Zod; boot fails on missing/invalid). 
 | `DIGITAL_CODE_HASH_KEY` | API | ✅ | ✅ | hash digital codes | ✅ | — | base |
 | `CUSTOMER_TOKEN_HASH_KEY` | API | ✅ | ✅ | hash customer portal tokens | ✅ | — | base |
 | `PASSWORD_RESET_HASH_KEY` | API | optional | **✅ (prod-mandatory)** | fingerprint reset tokens (`env.ts:290` throws in prod if unset) | ✅ | — | password-reset (`e6b4e91`) |
+| `PASSWORD_RESET_EMAIL_ENABLED` | API | optional | ✅ | fail-closed reset-email capability; false returns identical typed 503 before account/token/mail work | ❌ | `false` | password-reset email gate |
 | `PASSWORD_RESET_TOKEN_TTL_MINUTES` | API | ✅ | ✅ | reset token TTL | ❌ | — | password-reset |
-| `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_FROM`/`SMTP_SECURE` | API | optional (dev) | **✅ (prod for reset delivery)** | email transport | `SMTP_PASSWORD` ✅ | — | password-reset/SMTP |
+| `SMTP_HOST`/`SMTP_PORT`/`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_FROM`/`SMTP_SECURE` | API | conditional | **required only when reset email is enabled** | email transport; user/password remain paired | `SMTP_PASSWORD` ✅ | — | password-reset/SMTP |
 | `PUBLIC_APP_URL` | API | optional | ✅ | links in emails (reset/portal) | ❌ | — | password-reset |
 | `CORS_ORIGIN` | API | ✅ | ✅ | allowed dashboard origin | ❌ | — | base |
 | `NODE_ENV` / `PORT` / `HOST` / `LOG_LEVEL` | API+Worker | ✅ | ✅ | runtime | ❌ | `development`/`4000`/... | base |

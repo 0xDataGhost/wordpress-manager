@@ -81,9 +81,13 @@ export async function forgotPassword(
   // email-delivery failure can be traced without logging any sensitive field.
   const rawId = (req as { id?: unknown }).id;
   const requestId = typeof rawId === "string" ? rawId : undefined;
+  // When reset email is disabled the service throws one typed 503 before any
+  // account lookup or side effect; the centralized handler serializes it.
   await authService.requestPasswordReset(email, requestId);
   // Identical response whether or not the account exists (no enumeration).
-  res.status(200).json(successResponse({ status: "ok" }, GENERIC_FORGOT_MESSAGE));
+  res
+    .status(200)
+    .json(successResponse({ status: "ok" }, GENERIC_FORGOT_MESSAGE));
 }
 
 export async function resetPassword(

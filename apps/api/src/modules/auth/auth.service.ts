@@ -7,7 +7,12 @@ import { storeUsers } from "../../db/schema/store-users";
 import { stores, type StoreRow } from "../../db/schema/stores";
 import { users, type UserRow } from "../../db/schema/users";
 import { sendPasswordResetEmail } from "../../lib/email";
-import { ConflictError, UnauthorizedError, ValidationError } from "../../lib/errors";
+import {
+  ConflictError,
+  PasswordResetEmailDisabledError,
+  UnauthorizedError,
+  ValidationError,
+} from "../../lib/errors";
 import { signAccessToken, verifyRefreshToken } from "../../lib/jwt";
 import { logger } from "../../lib/logger";
 import { hashPassword, verifyPassword } from "../../lib/password";
@@ -227,9 +232,10 @@ function buildResetUrl(token: string): string {
 }
 
 /**
- * Starts a password reset for the given email. Enumeration-safe by construction:
- * it always resolves the SAME way whether or not the account exists, and the
- * caller always returns one generic response. The email is dispatched
+ * Starts a password reset for the given email. Disabled mode fails closed before
+ * account lookup, token generation, persistence, or email dispatch, returning
+ * one typed response for every address. Enabled mode remains enumeration-safe:
+ * it always resolves the SAME way whether or not the account exists. Email is dispatched
  * fire-and-forget so its latency (and success/failure) never leaks existence or
  * affects response timing. A missing reset key or unknown/inactive account simply
  * yields no token and no mail — never an error to the client.
@@ -237,7 +243,14 @@ function buildResetUrl(token: string): string {
 export async function requestPasswordReset(
   email: string,
   requestId?: string,
+  options: {
+    sendEmail?: typeof sendPasswordResetEmail;
+  } = {},
 ): Promise<void> {
+  if (!env.PASSWORD_RESET_EMAIL_ENABLED) {
+    throw new PasswordResetEmailDisabledError();
+  }
+
   const correlationId = requestId ?? randomUUID();
 
   const [user] = await db
@@ -288,7 +301,8 @@ export async function requestPasswordReset(
   // transport error only — never the token, reset URL, token hash, the new
   // password, or SMTP credentials. Reliability limitation: there is no retry or
   // durable queue (that reduces to the missing worker, F-P1-16).
-  void sendPasswordResetEmail({
+  const sendEmail = options.sendEmail ?? sendPasswordResetEmail;
+  void sendEmail({
     to: user.email,
     resetUrl: buildResetUrl(token),
     ttlMinutes: env.PASSWORD_RESET_TOKEN_TTL_MINUTES,

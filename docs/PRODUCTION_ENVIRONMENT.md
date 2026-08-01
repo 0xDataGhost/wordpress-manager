@@ -52,8 +52,10 @@ DIGITAL_CODE_ENCRYPTION_KEY=<64-hex>           # for digital code import/reveal
 DIGITAL_CODE_HASH_KEY=<strong-random>          # must be set together with ENCRYPTION_KEY
 CUSTOMER_TOKEN_HASH_KEY=<strong-random>        # for customer self-service portal
 PASSWORD_RESET_HASH_KEY=<strong-random>        # mandatory in production
-SMTP_HOST=<smtp-host>                           # mandatory in production
-SMTP_FROM=<from-address>                        # mandatory in production
+PASSWORD_RESET_EMAIL_ENABLED=false              # fail closed until SMTP is ready
+# Required only when PASSWORD_RESET_EMAIL_ENABLED=true:
+# SMTP_HOST=<smtp-host>
+# SMTP_FROM=<from-address>
 VITE_API_URL=https://api.example.com           # baked into dashboard at build time
 ```
 
@@ -64,6 +66,13 @@ Generate all secrets: `npm run secrets:generate` (in `apps/api`). Prints ready-t
 > - `DIGITAL_CODE_HASH_KEY` — set once; rotating breaks duplicate detection
 > - `CONNECTOR_ENCRYPTION_KEY` — rotating orphans all stored connector API keys
 > - `CUSTOMER_TOKEN_HASH_KEY` — rotating invalidates all active customer links
+> - `PASSWORD_RESET_HASH_KEY` — always required in production, even while email
+>   is disabled; rotating it invalidates in-flight reset links
+
+When `PASSWORD_RESET_EMAIL_ENABLED=false`, forgot-password returns the same typed
+503 for every valid email before any account lookup, token write, or delivery
+attempt. `SMTP_USER` and `SMTP_PASSWORD` remain an all-or-nothing pair whenever
+present. Enable the flag only after real SMTP host/from values are installed.
 
 ---
 

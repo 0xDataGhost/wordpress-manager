@@ -9,12 +9,17 @@ process.env.PASSWORD_RESET_HASH_KEY ??=
   "test-password-reset-hmac-key-deterministic-value";
 
 import { db } from "../../db";
+import { env } from "../../config/env";
 import { passwordResetTokens } from "../../db/schema/password-reset-tokens";
 import { refreshTokens } from "../../db/schema/refresh-tokens";
 import { storeUsers } from "../../db/schema/store-users";
 import { stores } from "../../db/schema/stores";
 import { users } from "../../db/schema/users";
-import { UnauthorizedError, ValidationError } from "../../lib/errors";
+import {
+  PasswordResetEmailDisabledError,
+  UnauthorizedError,
+  ValidationError,
+} from "../../lib/errors";
 import { hashPassword } from "../../lib/password";
 import {
   generateResetToken,
@@ -23,11 +28,7 @@ import {
   resetTokenRateKey,
 } from "../../lib/password-reset-token";
 import { forgotPasswordSchema, resetPasswordSchema } from "./auth.schemas";
-import {
-  login,
-  requestPasswordReset,
-  resetPassword,
-} from "./auth.service";
+import { login, requestPasswordReset, resetPassword } from "./auth.service";
 import { issueRefreshToken } from "./token.service";
 
 // ── Pure-unit tests (no database) ──────────────────────────────────────────
@@ -66,7 +67,10 @@ test("resetTokenRateKey is a non-secret fingerprint (not the token or auth hash)
 });
 
 test("password validation is enforced at the API boundary (Zod)", () => {
-  assert.equal(forgotPasswordSchema.safeParse({ email: "nope" }).success, false);
+  assert.equal(
+    forgotPasswordSchema.safeParse({ email: "nope" }).success,
+    false,
+  );
   assert.equal(
     forgotPasswordSchema.safeParse({ email: "USER@EXAMPLE.COM" }).success,
     true,
@@ -77,7 +81,8 @@ test("password validation is enforced at the API boundary (Zod)", () => {
     false,
   );
   assert.equal(
-    resetPasswordSchema.safeParse({ token: "", password: "longenough1" }).success,
+    resetPasswordSchema.safeParse({ token: "", password: "longenough1" })
+      .success,
     false,
   );
   assert.equal(
@@ -94,11 +99,65 @@ test("password validation is enforced at the API boundary (Zod)", () => {
 let dbReady = false;
 
 before(async () => {
+  // Enabled behavior remains the default for this flow's existing integration
+  // coverage; disabled behavior is isolated in explicit tests below.
+  env.PASSWORD_RESET_EMAIL_ENABLED = true;
   try {
     await db.execute(sql`select 1`);
     dbReady = true;
   } catch {
     dbReady = false;
+  }
+});
+
+test("forgot-password disabled: identical typed 503 before DB, token, or email work", async () => {
+  const previous = env.PASSWORD_RESET_EMAIL_ENABLED;
+  env.PASSWORD_RESET_EMAIL_ENABLED = false;
+  const sendEmail = mock.fn(async () => {});
+  const select = mock.method(db, "select", (() => {
+    throw new Error(
+      "database must not be queried while reset email is disabled",
+    );
+  }) as typeof db.select);
+
+  const capture = async (email: string) => {
+    try {
+      await requestPasswordReset(email, undefined, { sendEmail });
+      assert.fail("disabled password reset must reject");
+    } catch (err) {
+      assert.ok(err instanceof PasswordResetEmailDisabledError);
+      return {
+        statusCode: err.statusCode,
+        code: err.code,
+        message: err.message,
+        details: err.details,
+      };
+    }
+  };
+
+  try {
+    const existingShape = await capture("existing@example.test");
+    const unknownShape = await capture("unknown@example.test");
+    assert.deepEqual(existingShape, unknownShape);
+    assert.deepEqual(existingShape, {
+      statusCode: 503,
+      code: "PASSWORD_RESET_EMAIL_DISABLED",
+      message: "Password recovery is temporarily unavailable.",
+      details: undefined,
+    });
+    assert.equal(
+      select.mock.callCount(),
+      0,
+      "disabled mode must not query users",
+    );
+    assert.equal(
+      sendEmail.mock.callCount(),
+      0,
+      "disabled mode must not send mail",
+    );
+  } finally {
+    select.mock.restore();
+    env.PASSWORD_RESET_EMAIL_ENABLED = previous;
   }
 });
 
@@ -139,7 +198,9 @@ async function issueResetToken(
   opts: { expired?: boolean } = {},
 ): Promise<string> {
   const token = generateResetToken();
-  const expiresAt = new Date(Date.now() + (opts.expired ? -60_000 : 30 * 60_000));
+  const expiresAt = new Date(
+    Date.now() + (opts.expired ? -60_000 : 30 * 60_000),
+  );
   await db
     .insert(passwordResetTokens)
     .values({ userId, tokenHash: hashResetToken(token), expiresAt });
@@ -156,22 +217,68 @@ async function cleanup(fx: Fixture): Promise<void> {
 test("forgot-password: existing and unknown email both resolve the same (no enumeration)", async (t: TestContext) => {
   if (!dbReady) return t.skip("database not reachable");
   const fx = await createUserWithStore();
+  const sendEmail = mock.fn(async () => {});
   try {
     // Existing account → a token row is created; unknown email → nothing, no throw.
-    await assert.doesNotReject(requestPasswordReset(fx.email));
+    await assert.doesNotReject(
+      requestPasswordReset(fx.email, undefined, { sendEmail }),
+    );
     const rows = await db
       .select({ id: passwordResetTokens.id })
       .from(passwordResetTokens)
       .where(eq(passwordResetTokens.userId, fx.userId));
     assert.ok(rows.length >= 1, "existing account should get a reset token");
+    assert.equal(
+      sendEmail.mock.callCount(),
+      1,
+      "enabled mode attempts email once",
+    );
 
     await assert.doesNotReject(
-      requestPasswordReset(`missing_${randomUUID()}@example.test`),
+      requestPasswordReset(`missing_${randomUUID()}@example.test`, undefined, {
+        sendEmail,
+      }),
+    );
+    assert.equal(
+      sendEmail.mock.callCount(),
+      1,
+      "unknown account sends no email",
     );
     // Both calls return undefined — the controller emits one constant message.
-    const r = await requestPasswordReset(`missing_${randomUUID()}@example.test`);
+    const r = await requestPasswordReset(
+      `missing_${randomUUID()}@example.test`,
+      undefined,
+      { sendEmail },
+    );
     assert.equal(r, undefined);
   } finally {
+    await cleanup(fx);
+  }
+});
+
+test("forgot-password disabled: existing account persists no token and attempts no email", async (t: TestContext) => {
+  if (!dbReady) return t.skip("database not reachable");
+  const fx = await createUserWithStore();
+  const previous = env.PASSWORD_RESET_EMAIL_ENABLED;
+  env.PASSWORD_RESET_EMAIL_ENABLED = false;
+  const sendEmail = mock.fn(async () => {});
+  try {
+    const beforeRows = await db
+      .select({ id: passwordResetTokens.id })
+      .from(passwordResetTokens)
+      .where(eq(passwordResetTokens.userId, fx.userId));
+    await assert.rejects(
+      requestPasswordReset(fx.email, undefined, { sendEmail }),
+      PasswordResetEmailDisabledError,
+    );
+    const afterRows = await db
+      .select({ id: passwordResetTokens.id })
+      .from(passwordResetTokens)
+      .where(eq(passwordResetTokens.userId, fx.userId));
+    assert.deepEqual(afterRows, beforeRows);
+    assert.equal(sendEmail.mock.callCount(), 0);
+  } finally {
+    env.PASSWORD_RESET_EMAIL_ENABLED = previous;
     await cleanup(fx);
   }
 });
@@ -272,15 +379,13 @@ test("reset-password is atomic — an in-transaction failure rolls ALL steps bac
   // test and auth.service hold), so it works regardless of module interop; no
   // production-only hooks.
   const realTransaction = db.transaction.bind(db);
-  const patched = mock.method(
-    db,
-    "transaction",
-    ((callback: (tx: never) => Promise<unknown>) =>
-      realTransaction(async (tx) => {
-        await callback(tx as never); // run claim + password update + revoke
-        throw new Error("injected failure after token claim");
-      })) as unknown as typeof db.transaction,
-  );
+  const patched = mock.method(db, "transaction", ((
+    callback: (tx: never) => Promise<unknown>,
+  ) =>
+    realTransaction(async (tx) => {
+      await callback(tx as never); // run claim + password update + revoke
+      throw new Error("injected failure after token claim");
+    })) as unknown as typeof db.transaction);
   try {
     await issueRefreshToken(fx.userId, fx.storeId);
     const token = await issueResetToken(fx.userId);
@@ -335,7 +440,9 @@ test("reset-password: no token hash or password material is exposed by the flow"
     const result = await resetPassword(token, PASSWORD_NEW);
     const serialized = JSON.stringify(result);
     assert.ok(!serialized.includes(stored!.tokenHash));
-    assert.ok(!/passwordHash|password_hash|tokenHash|token_hash/.test(serialized));
+    assert.ok(
+      !/passwordHash|password_hash|tokenHash|token_hash/.test(serialized),
+    );
   } finally {
     await cleanup(fx);
   }

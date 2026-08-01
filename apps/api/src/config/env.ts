@@ -68,7 +68,11 @@ const envSchema = z.object({
     .enum(["true", "false"])
     .default("true")
     .transform((value) => value === "true"),
-  AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(900),
+  AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(900),
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   // Secret used to encrypt the connector API key at rest so the SaaS can sign
   // outbound requests to WordPress (product publish + WooCommerce pull sync).
@@ -83,7 +87,12 @@ const envSchema = z.object({
   // Tune the worker that executes/retries SaaS->WP commands and the sweeper that
   // recovers stuck ones. Safe defaults so the API and the worker boot without
   // extra config; the worker reads the SAME env as the API.
-  WP_COMMAND_QUEUE_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(5),
+  WP_COMMAND_QUEUE_CONCURRENCY: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .default(5),
   // A command failing this many attempts is marked `dead` (no more AUTOMATIC
   // retry; an operator can still retry it from the Command Center).
   WP_COMMAND_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(100).default(10),
@@ -92,10 +101,18 @@ const envSchema = z.object({
   WP_COMMAND_RETRY_MAX_MS: z.coerce.number().int().min(1_000).default(300_000),
   WP_COMMAND_RETRY_JITTER_RATIO: z.coerce.number().min(0).max(1).default(0.2),
   // How often the sweeper looks for due retries / stale in-flight commands.
-  WP_COMMAND_SWEEP_INTERVAL_MS: z.coerce.number().int().min(1_000).default(30_000),
+  WP_COMMAND_SWEEP_INTERVAL_MS: z.coerce
+    .number()
+    .int()
+    .min(1_000)
+    .default(30_000),
   // A `sending` command untouched this long is presumed crashed and re-claimed.
   // MUST exceed WP_HTTP_TIMEOUT_MS (guarded below).
-  WP_COMMAND_STALE_SENDING_MS: z.coerce.number().int().min(5_000).default(120_000),
+  WP_COMMAND_STALE_SENDING_MS: z.coerce
+    .number()
+    .int()
+    .min(5_000)
+    .default(120_000),
   // Max commands the sweeper re-enqueues per tick.
   WP_COMMAND_SWEEP_BATCH: z.coerce.number().int().min(1).max(1000).default(100),
   // Page size used when pulling WooCommerce data during a manual sync.
@@ -104,8 +121,18 @@ const envSchema = z.object({
   SYNC_MAX_PAGES: z.coerce.number().int().min(1).max(1000).default(200),
   // Dashboard analytics: Redis cache TTL (seconds) and the default low-stock
   // threshold (a product is "low stock" when active and stock <= threshold).
-  DASHBOARD_CACHE_TTL_SECONDS: z.coerce.number().int().min(0).max(3600).default(300),
-  DASHBOARD_LOW_STOCK_THRESHOLD: z.coerce.number().int().min(0).max(100000).default(5),
+  DASHBOARD_CACHE_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(3600)
+    .default(300),
+  DASHBOARD_LOW_STOCK_THRESHOLD: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(100000)
+    .default(5),
   // AI assistants (Phase 12.5). When OPENAI_API_KEY is unset the module falls
   // back to a deterministic mock provider, so the API still boots and the
   // assistants work end-to-end without external calls.
@@ -156,11 +183,26 @@ const envSchema = z.object({
   CUSTOMER_TOKEN_HASH_KEY: optionalSecret,
   // Link lifetime: default and hard maximum (days). A create request may shorten
   // but never exceed the maximum.
-  CUSTOMER_LINK_DEFAULT_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(7),
-  CUSTOMER_LINK_MAX_TTL_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+  CUSTOMER_LINK_DEFAULT_TTL_DAYS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(365)
+    .default(7),
+  CUSTOMER_LINK_MAX_TTL_DAYS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(365)
+    .default(30),
   // Default max code reveals per link (null/unlimited is opt-in per link). 1 = a
   // single-use link, the safe default for the common single-code order.
-  CUSTOMER_LINK_DEFAULT_MAX_USES: z.coerce.number().int().min(1).max(10_000).default(1),
+  CUSTOMER_LINK_DEFAULT_MAX_USES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10_000)
+    .default(1),
   // Optional public base URL used to compose the customer link. When unset, the
   // API returns the raw token and the dashboard composes the link from its origin.
   PUBLIC_APP_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
@@ -201,6 +243,12 @@ const envSchema = z.object({
   // HMAC secret, so only non-emptiness is enforced (use a strong random value — see
   // `npm run secrets:generate`).
   PASSWORD_RESET_HASH_KEY: optionalSecret,
+  // Fail-closed feature gate for issuing password-reset tokens and sending their
+  // emails. Disabled by default so production can run safely before SMTP exists.
+  PASSWORD_RESET_EMAIL_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((value) => value === "true"),
   // Reset-token lifetime in minutes (short-lived, single-use).
   PASSWORD_RESET_TOKEN_TTL_MINUTES: z.coerce
     .number()
@@ -251,6 +299,7 @@ export interface ConfigCheckEnv {
   DIGITAL_CODE_ENCRYPTION_KEY?: string;
   DIGITAL_CODE_HASH_KEY?: string;
   PASSWORD_RESET_HASH_KEY?: string;
+  PASSWORD_RESET_EMAIL_ENABLED: boolean;
   SMTP_HOST?: string;
   SMTP_FROM?: string;
   SMTP_USER?: string;
@@ -293,16 +342,13 @@ export function collectConfigErrors(
     );
   }
 
-  // Production MUST deliver the reset email via a real SMTP transport — the
-  // jsonTransport fallback is dev/test only, never a silent prod fallback.
-  if (isProd && (!cfg.SMTP_HOST || !cfg.SMTP_FROM)) {
+  // Enabling password-reset email requires a complete real SMTP destination.
+  // Disabled mode deliberately permits SMTP to be absent, but never issues a
+  // token or attempts delivery (enforced in auth.service.ts).
+  if (cfg.PASSWORD_RESET_EMAIL_ENABLED && (!cfg.SMTP_HOST || !cfg.SMTP_FROM)) {
     errors.push(
-      "SMTP_HOST and SMTP_FROM are required in production (the password-reset email must be delivered by a real SMTP transport; jsonTransport is dev/test only).",
+      "SMTP_HOST and SMTP_FROM are required when PASSWORD_RESET_EMAIL_ENABLED=true.",
     );
-  }
-  // A configured host needs a From address in every environment.
-  if (cfg.SMTP_HOST && !cfg.SMTP_FROM) {
-    errors.push("SMTP_FROM is required when SMTP_HOST is set.");
   }
   // SMTP auth is all-or-nothing.
   if (Boolean(cfg.SMTP_USER) !== Boolean(cfg.SMTP_PASSWORD)) {
@@ -325,8 +371,7 @@ if (env.WP_COMMAND_STALE_SENDING_MS <= env.WP_HTTP_TIMEOUT_MS) {
 }
 if (configErrors.length > 0) {
   console.error(
-    "Invalid configuration:\n" +
-      configErrors.map((e) => `  - ${e}`).join("\n"),
+    "Invalid configuration:\n" + configErrors.map((e) => `  - ${e}`).join("\n"),
   );
   process.exit(1);
 }

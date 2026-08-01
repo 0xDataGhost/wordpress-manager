@@ -3,7 +3,7 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { Link } from "react-router-dom";
-import { ArrowRight, MailCheck } from "lucide-react";
+import { ArrowRight, CircleAlert, MailCheck } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -28,6 +28,7 @@ type ForgotForm = z.infer<typeof schema>;
 
 export function ForgotPasswordPage() {
   const [sent, setSent] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const {
     register,
     handleSubmit,
@@ -45,6 +46,13 @@ export function ForgotPasswordPage() {
       await forgotPassword(values.email);
       setSent(true);
     } catch (error) {
+      if (
+        error instanceof ApiError &&
+        error.code === "PASSWORD_RESET_EMAIL_DISABLED"
+      ) {
+        setUnavailable(true);
+        return;
+      }
       const message =
         error instanceof ApiError
           ? error.message
@@ -62,7 +70,20 @@ export function ForgotPasswordPage() {
         </CardDescription>
       </CardHeader>
       <CardContent>
-        {sent ? (
+        {unavailable ? (
+          <div
+            role="status"
+            className="flex flex-col items-center gap-3 py-4 text-center"
+          >
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-warning/10 text-warning">
+              <CircleAlert className="h-6 w-6" />
+            </div>
+            <p className="text-sm text-muted-foreground">
+              استعادة كلمة المرور غير متاحة مؤقتًا. يمكنك العودة لتسجيل الدخول
+              والمحاولة لاحقًا.
+            </p>
+          </div>
+        ) : sent ? (
           <div className="flex flex-col items-center gap-3 py-4 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-full bg-success/10 text-success">
               <MailCheck className="h-6 w-6" />
